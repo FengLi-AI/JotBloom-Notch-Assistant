@@ -11,6 +11,29 @@
   function wake(){if(!toyFrame&&!reduced.matches)toyFrame=requestAnimationFrame(settle);}
   toy.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||reduced.matches)return;const r=toy.getBoundingClientRect();tx=Math.max(-1,Math.min(1,(e.clientX-r.left)/r.width*2-1));ty=Math.max(-1,Math.min(1,(e.clientY-r.top)/r.height*2-1));wake();});toy.addEventListener('pointerleave',()=>{tx=ty=0;wake();});
   reduced.addEventListener('change',()=>{if(reduced.matches){cancelAnimationFrame(toyFrame);toyFrame=0;tilt.style.transform='';tx=ty=x=y=vx=vy=0;}queueLight();});
+  // The still and the ordinary link work before the muted preview is ready.
+  const preview=toy.querySelector('.film-screen video');
+  if(preview&&'IntersectionObserver' in window){
+    let inView=false;
+    const syncPreview=()=>{
+      if(!inView||document.hidden||reduced.matches||navigator.connection?.saveData){
+        preview.pause();
+        return;
+      }
+      preview.muted=true;
+      preview.play().catch(()=>{}); // Low Power Mode can decline autoplay.
+    };
+    preview.addEventListener('playing',()=>preview.classList.add('is-playing'));
+    preview.addEventListener('error',()=>preview.classList.remove('is-playing'));
+    new IntersectionObserver(([entry])=>{
+      inView=entry.isIntersecting;
+      syncPreview();
+    }).observe(toy);
+    reduced.addEventListener('change',syncPreview);
+    document.addEventListener('visibilitychange',syncPreview);
+    window.addEventListener('pageshow',syncPreview);
+  }
+
   const features={
     assistant:{title:'有事交给萌生，先聊清楚。',description:'讨论想法，也能直接交办。确认目标和资料范围后，助手继续推进，你随时可以补充要求。',image:'assistant',label:'助手'},
     plan:{title:'开始之前，你来确认。',description:'看清目标、完成标准与资料范围，决定是否交给 Codex、是否允许联网。确认后再开始。',image:'plan',label:'计划确认'},

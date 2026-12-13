@@ -156,3 +156,72 @@ main section[id]{scroll-margin-top:110px}
 .screenshot-button{height:auto;aspect-ratio:760/540}
 .product-tabs button{padding-inline:16px}
 @media(max-width:600px){.hero-aside .history-download{font-size:11px;margin-top:8px}.download-pair{max-width:280px}.product-tabs button{padding:9px 12px}.screenshot-button{height:auto;min-height:0}}
+
+/* The opening keeps the floating notch. Its glass now frames a scene from the film. */
+.film-window{
+  --window-width:clamp(282px,min(28vw,42svh),374px);
+  --frame:6px;
+  width:var(--window-width);height:auto;aspect-ratio:1.6;top:26.5%;
+  color:#fff;outline-offset:7px;isolation:isolate;
+}
+.film-window .toy-face{background:linear-gradient(136deg,#f9fdfff0,#a9cdf57a 30%,#eefaff8c 48%,#6889b77a 69%,#e5f5fff5);box-shadow:inset 1px 1px 1px #fffffff0,inset 0 -2px 5px #cee4ff9c,0 20px 48px -15px #0a265a8a}
+.film-window .toy-notch{width:23%;height:10%;background:linear-gradient(#24365aea,#071331eb);box-shadow:0 1px 0 #eefaff52,inset 0 -1px 3px #07112533}
+.film-window .toy-sheen{opacity:.65;pointer-events:none}
+.film-screen{position:absolute;inset:var(--frame);overflow:hidden;isolation:isolate;border-radius:calc(25px - var(--frame)) calc(25px - var(--frame)) calc(50px - var(--frame)) calc(50px - var(--frame));background:#0b2356;box-shadow:0 0 0 1px #e7f6ff9c,0 1px 5px #05184170}
+.film-screen img,.film-screen video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;transform:scale(1.005);transition:transform .85s cubic-bezier(.21,.78,.31,1)}
+.film-screen video{opacity:0}
+.film-screen video.is-playing{opacity:1}
+.film-screen:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 41%,#081e4521 55%,#051635cd 79%,#04102afc 100%);pointer-events:none}
+.film-caption{position:absolute;z-index:1;bottom:9%;inset-inline:8%;display:flex;align-items:center;gap:9px;white-space:nowrap;text-shadow:0 1px 6px #06132557}
+.film-play{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;border:1px solid #fff2d5d9;background:#fff2d516;color:#fff6de;transition:background .26s,color .26s,box-shadow .4s}
+.film-play svg{width:15px;height:15px;fill:currentColor}
+.film-name{font:600 20px/1.2 "Songti SC",STSong,"Noto Serif CJK SC",serif;letter-spacing:.072em}
+.film-length{margin-left:auto;display:flex;align-items:center;gap:7px;font-size:11px;letter-spacing:.04em;color:#e7f0fc;font-variant-numeric:tabular-nums}
+.film-length span{color:#ffecbe;letter-spacing:.07em}
+.opening .feature-jump{display:inline-flex;align-items:center;min-height:24px;margin-bottom:15px;transition:color .25s}
+.feature-jump svg{width:13px;height:13px;margin-left:5px;transition:transform .3s}
+.feature-jump:is(:hover,:focus-visible){color:#cdffed}
+.feature-jump:is(:hover,:focus-visible) svg{transform:translate(2px,2px)}
+.film-window:is(:hover,:focus-visible) .film-play{background:#fff4d7;color:#071942;box-shadow:0 0 19px #ffd77e66}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){
+  .film-window:hover .film-screen :is(img,video){transform:scale(1.062)}
+}
+@media(min-width:601px){.opening{min-height:max(100svh,720px)}}
+@media(min-width:601px) and (max-width:750px){
+  .hero-bottom{grid-template-columns:minmax(0,1fr) 38%;gap:22px}
+  .hero-sub{font-size:20px}
+}
+@media(max-width:900px){
+  .film-window{--window-width:276px;--frame:5px}
+  .film-caption{gap:8px}
+  .film-play{width:29px;height:29px}
+  .film-name{font-size:18px}
+  .film-length{gap:6px;font-size:10px}
+}
+@media(max-width:600px){
+  .film-window{--window-width:min(76vw,280px);top:21.6%}
+  .film-window .toy-face,.film-window .toy-depth{border-radius:22px 22px 41px 41px}
+  .film-screen{border-radius:17px 17px 36px 36px}
+  .opening .feature-jump{margin-bottom:13px}
+}
+@media(min-width:1280px) and (max-height:830px){
+  .opening .scroll-whisper{top:16.5%}
+  .film-window{top:23.5%}
+}
+@media(max-height:425px) and (orientation:landscape){
+  .opening .scroll-whisper{top:106px}
+  .film-window{top:144px;--window-width:clamp(246px,74svh,270px)}
+  .film-caption{gap:6px}
+  .film-name{font-size:17px}
+  .film-length{font-size:10px;gap:5px}
+}
+@media(max-width:344px){
+  .film-window{--window-width:80vw}
+  .film-name{font-size:17px}
+  .film-length{font-size:10px;gap:5px}
+  .film-caption{gap:6px}
+}
+@media(prefers-reduced-motion:reduce){
+  .film-screen video{display:none}
+  .film-play,.feature-jump svg{transition:none}
+}
