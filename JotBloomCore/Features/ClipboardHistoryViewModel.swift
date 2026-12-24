@@ -50,6 +50,7 @@ public final class ClipboardHistoryViewModel: ObservableObject {
         }
     }
     private var clearSnapshot: [ClipboardItem] = []
+    public var pendingClearCount: Int { clearSnapshot.count }
     public var clearConfirmationMessage: String {
         "将清除本次确认范围内的 \(clearSnapshot.count) 条历史及其图片，不可撤销。之后新增或重新采集的记录保留。已另存的灵感、提示词、草稿及系统当前剪贴板不受影响；监听开关保持不变。"
     }
@@ -94,6 +95,7 @@ public final class ClipboardHistoryViewModel: ObservableObject {
     @Published public private(set) var focusRequest = 0
 
     public var onPasteboardWritten: ((Int) -> Void)?
+    public var keepOpenAfterCopy: () -> Bool = { false }
     public var onRequestCollapse: (() -> Void)?
     public func reportSaveFeedback(_ message: String) {
         feedbackTask?.cancel()
@@ -225,6 +227,17 @@ public final class ClipboardHistoryViewModel: ObservableObject {
         )
     }
 
+    /// Supply original image bytes to the system drag session only on demand.
+    /// A history refresh must never substitute another item at the same index.
+    public func imageForDrag(_ item: ClipboardItem) async throws -> Data {
+        guard item.contentType == .image, !isClearing, !confirmingClear,
+              isCopyAvailable(for: item), items.contains(item) else { throw CocoaError(.fileReadNoSuchFile) }
+        let data = try await service.imageData(for: item)
+        try Task.checkCancellation()
+        guard !isClearing, !confirmingClear, items.contains(item) else { throw CocoaError(.fileReadNoSuchFile) }
+        return data
+    }
+
     public func copySelected(collapseAfterCopy: Bool) {
         reconcileDateSelection()
         guard let selectedID else { return }
@@ -265,7 +278,7 @@ public final class ClipboardHistoryViewModel: ObservableObject {
 
                 guard revision == mutationRevision else { return }
                 onPasteboardWritten?(changeCount)
-                if collapseAfterCopy {
+                if collapseAfterCopy && !keepOpenAfterCopy() {
                     feedbackTask?.cancel()
                     copiedItemID = nil
                     feedback = nil

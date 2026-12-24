@@ -35,9 +35,18 @@ struct AssistantTaskActionView: View {
                     .disabled(!brief.questions.allSatisfy { !(answers[$0.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) }
             } else if task.status == .planReady, let plan = task.plan {
                 AssistantPlanCard(model: model, taskID: task.id, initial: plan)
+            } else if task.status == .scheduled, let rule = task.brief?.recurrence, let next = task.plan?.reminders.first {
+                if let delivery = model.coordinator.deliveredReminders.first(where: { $0.taskID == task.id }) {
+                    Text("待处理的提醒 · " + AssistantDates.text(delivery.fireAt))
+                }
+                RecurringReminderView(model: model, task: task, rule: rule, next: next)
+                Button("撤销提醒") { Task { _ = await model.cancel(task.id) } }.buttonStyle(.plain).bloomLinkTone()
+            } else if task.status == .completed, task.brief?.recurrence != nil {
+                Text("重复提醒已结束。")
+                if !pending.isEmpty { Button("知道了") { resolve(snooze: false) } }
             } else if task.status == .scheduled {
                 Text("✓ 已设好：" + (task.plan?.reminders.map(AssistantDates.text).joined(separator: "、") ?? "提醒"))
-                    .foregroundStyle(BloomTheme.blue)
+                    .bloomLinkTone()
                 Text("助手只在萌生运行时工作。退出或关机后不会提醒。")
                     .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
                 if !pending.isEmpty {
@@ -47,7 +56,7 @@ struct AssistantTaskActionView: View {
                         Button("知道了") { resolve(snooze: false) }.buttonStyle(BloomButtonStyle(primary: true))
                     }
                 }
-                Button("撤销提醒") { Task { _ = await model.cancel(task.id) } }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue)
+                Button("撤销提醒") { Task { _ = await model.cancel(task.id) } }.buttonStyle(.plain).bloomLinkTone()
             } else if task.scope != nil && [.queued, .running, .waitingUser, .interrupted, .failed].contains(task.status) {
                 AssistantExecutionActionView(model: model, task: task)
             } else if task.errorCode == "modelNotConfigured" {
@@ -131,16 +140,11 @@ struct AssistantPlanCard: View {
                         Button("移除") { plan.removeReminder(at: index) }.buttonStyle(.plain).foregroundStyle(BloomTheme.muted)
                     }
                 }
-                Button("＋ 添加提醒") { plan.addReminder(ms(Date().addingTimeInterval(3600)), origin: .user) }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue)
+                Button("＋ 添加提醒") { plan.addReminder(ms(Date().addingTimeInterval(3600)), origin: .user) }.buttonStyle(.plain).bloomLinkTone()
                 Text("只在萌生运行时提醒；已经过去的时间不会创建。")
                     .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
             }
-            if !plan.brief.approach.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    label("打算这样做（中途可以调整）")
-                    ForEach(Array(plan.brief.approach.enumerated()), id: \.offset) { index, text in Text("\(index + 1). \(text)").foregroundStyle(BloomTheme.muted) }
-                }
-            }
+            PlanMemoryChoices(memory: model.coordinator.memory,plan: $plan)
             Divider().opacity(0.3)
             VStack(alignment: .leading, spacing: 8) {
                 label("你允许使用的资料")
@@ -152,7 +156,7 @@ struct AssistantPlanCard: View {
                 }
                 Button("＋ 添加资料") {
                     Task { candidates = (try? await model.coordinator.availableMaterials()) ?? []; adding.toggle() }
-                }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue)
+                }.buttonStyle(.plain).bloomLinkTone()
                 if adding {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 6) {
@@ -175,7 +179,12 @@ struct AssistantPlanCard: View {
                         .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
                 }
                 folderRow("结果放在", path: plan.outputDirectory) { chooseFolder(working: false) }
-                Toggle("允许联网查资料", isOn: $plan.allowNetwork)
+                Toggle("允许联网搜索和读取网页", isOn: $plan.allowNetwork)
+                if plan.allowNetwork {
+                    if let query = plan.brief.initialSearchQuery, plan.brief.needsNetwork { Text("首个搜索词：\(query)") }
+                    Text("萌生会把搜索词发给\(model.coordinator.agentSettings.searchEngine.title)。使用设置 → 助手里的搜索 Key。")
+                        .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
+                }
                 Text("点“开始”后，勾选资料才可发送给模型；未勾选的聊天原文不会用于执行。")
                     .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
             }
@@ -224,7 +233,7 @@ struct AssistantPlanCard: View {
         HStack(alignment: .top) {
             Text(title); Text(path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~"))
                 .lineLimit(2).truncationMode(.middle).foregroundStyle(BloomTheme.muted)
-            Spacer(minLength: 4); Button("选择", action: action).buttonStyle(.plain).foregroundStyle(BloomTheme.blue)
+            Spacer(minLength: 4); Button("选择", action: action).buttonStyle(.plain).bloomLinkTone()
         }
     }
     private func chooseFolder(working: Bool) {
@@ -251,13 +260,15 @@ struct AssistantPlanCard: View {
     }
 }
 
-private struct AssistantChoiceStyle: ButtonStyle {
+struct AssistantChoiceStyle: ButtonStyle {
+    @Environment(\.isStudio) private var studio
+
     let selected: Bool
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(BloomTypography.font(12, role: .label))
             .padding(.horizontal, 12).frame(minHeight: 30)
             .foregroundStyle(selected ? Color.white : BloomTheme.text)
-            .background(selected ? BloomTheme.blue : BloomTheme.raised, in: Capsule())
+            .background(selected ? (studio ? StudioPalette.solid : BloomTheme.blue) : (studio ? StudioPalette.raised : BloomTheme.raised), in: Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(selected ? 0.16 : 0.08), lineWidth: 1))
             .opacity(configuration.isPressed ? 0.8 : 1)
     }

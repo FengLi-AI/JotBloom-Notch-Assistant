@@ -8,7 +8,12 @@ final class PresentationGate {
     var panelIsVisible: () -> Bool = { false }
     private(set) var conditions = IslandPresentationConditions()
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-    var allowsPresentation: Bool { conditions.allowsPresentation }
+    // An explicit drag temporarily owns the same physical area. The normal
+    // suspension queue retains notifications, including the one on screen.
+    var reservedForCapture = false {
+        didSet { if oldValue != reservedForCapture { onChange?() } }
+    }
+    var allowsPresentation: Bool { !reservedForCapture && conditions.allowsPresentation }
 
     func start() {
         let workspace = NSWorkspace.shared.notificationCenter

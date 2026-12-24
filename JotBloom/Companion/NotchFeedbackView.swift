@@ -32,6 +32,7 @@ final class NotchFeedbackView: NSView {
     var elapsed = 0.0
     var expansion = 0.0
     var reduced = false
+    var studio = false
     var label = ""
     var logicalWidth: CGFloat = 179
     override var isFlipped: Bool { true }
@@ -105,7 +106,9 @@ final class NotchFeedbackView: NSView {
         let u = elapsed / (phase == .glow ? (reduced ? 0.28 : 0.92) : (reduced ? 0.04 : 0.32))
         var opacity: CGFloat = reduced ? 0.25 : progress(u, 0, 0.07)
         if phase == .flash { opacity = reduced ? 0 : u < 0.32 ? 1 - eased(u / 0.32) : u < 0.59 ? 0.92 * eased((u - 0.32) / 0.27) : 0.92 * (1 - eased((u - 0.59) / 0.41)) }
-        let colors = ["AFF0FF", "1A58DE", "DCA3FF", "9338EE", "70BAFF"].map { hex -> CGColor in
+        let rimColors = studio ? ["E4FFA9", "8CB452", "C9F973", "619648", "D4FC8C"]
+                         : ["AFF0FF", "1A58DE", "DCA3FF", "9338EE", "70BAFF"]
+        let colors = rimColors.map { hex -> CGColor in
             let n = UInt32(hex, radix: 16)!
             return CGColor(red: CGFloat(n >> 16 & 255) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1)
         }

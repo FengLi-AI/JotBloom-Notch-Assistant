@@ -29,6 +29,9 @@ enum IslandTheme {
         Color(red: 220/255, green: 163/255, blue: 1),
         Color(red: 147/255, green: 56/255, blue: 238/255), statusBlue
     ], startPoint: .leading, endPoint: .trailing)
+    static let studioRim = LinearGradient(colors: [
+        StudioPalette.paper.opacity(0.38), StudioPalette.paper, StudioPalette.paper.opacity(0.38)
+    ], startPoint: .leading, endPoint: .trailing)
     static let compactFont = BloomTypography.font(12, role: .label)
     static let titleFont = BloomTypography.font(14, role: .label)
     static let bodyFont = BloomTypography.font(12, role: .body)

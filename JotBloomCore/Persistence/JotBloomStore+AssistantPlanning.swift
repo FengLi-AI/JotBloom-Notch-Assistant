@@ -31,6 +31,7 @@ extension JotBloomStore {
                 }
                 if let adjustment, !adjustment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let row = try db.prepare("INSERT INTO assistant_questions(id,task_id,kind,payload_json,answer_json,created_at_ms,answered_at_ms) VALUES(?,?,'adjust','{}',?,?,?)", operation: "adjust_assistant_plan")
+                    try Self.recordAdjustment(db,id: id,text: adjustment)
                     try row.bind(UUID().uuidString, at: 1); try row.bind(id, at: 2); try row.bind(Self.assistantJSON(["调整": adjustment]), at: 3)
                     try row.bind(Self.chatNow(), at: 4); try row.bind(Self.chatNow(), at: 5); try row.executeDone()
                 }
@@ -53,14 +54,16 @@ extension JotBloomStore {
                 let rows = try db.prepare("""
                     SELECT a.id,a.turn_token,u.content,a.content,a.created_at_utc_ms FROM chat_messages a
                     JOIN chat_sessions s ON s.id=a.session_id JOIN chat_messages u ON u.turn_token=a.turn_token AND u.role='user' AND u.session_id=a.session_id
-                    WHERE s.token=? AND a.role='assistant' AND a.state='complete'
+                    WHERE s.token=? AND a.role='assistant' AND a.state='complete' \(Self.externalChatFilter)
                     AND a.id <= COALESCE((SELECT id FROM chat_messages WHERE turn_token=? AND role='assistant'),0)
                     ORDER BY a.id DESC LIMIT 3
                     """, operation: "assistant_three_turn_context")
                 try rows.bind(session, at: 1); try rows.bind(turn, at: 2)
                 while try rows.stepRow() { history.append(.init(id: rows.int64(at: 0), session: session, token: rows.text(at: 1), attempt: "", user: rows.text(at: 2), answer: rows.text(at: 3), timestamp: rows.int64(at: 4), status: .complete)) }
             }
-            return .init(text: task.rawInput, filenames: filenames, history: history.reversed(), answers: responses, now: now, timeZone: timeZone, questionRounds: rounds)
+            let weekly = try db.prepare("SELECT 1 FROM assistant_discoveries WHERE task_id=? AND kind='weeklyReview' AND state='acted' LIMIT 1", operation: "weekly_review_context")
+            try weekly.bind(id, at: 1)
+            return .init(text: task.rawInput, filenames: filenames, history: history.reversed(), answers: responses, now: now, timeZone: timeZone, questionRounds: rounds, weeklyReview: try weekly.stepRow())
         }
     }
     /// Local search returns titles/references to the UI only. No material content is sent during planning.
@@ -118,9 +121,13 @@ extension JotBloomStore {
                     try q.bind(UUID().uuidString, at: 1); try q.bind(id, at: 2); try q.bind(Self.assistantJSON(brief.questions), at: 3); try q.bind(Self.chatNow(), at: 4); try q.executeDone()
                 }
                 try Self.replaceAssistantMaterials(db, id: id, values: plan.materials)
-                if status == .scheduled { try Self.insertAssistantReminders(db, id: id, times: plan.reminders, origins: plan.reminderOrigins ?? [:]) }
+                if status == .scheduled {
+                    if let rule = brief.recurrence, let first = plan.reminders.first {
+                        try Self.startSeries(db, id: id, rule: rule, first: first, zone: plan.recurrenceZone.flatMap(TimeZone.init(identifier:)) ?? .current)
+                    } else { try Self.insertAssistantReminders(db, id: id, times: plan.reminders, origins: plan.reminderOrigins ?? [:]) }
+                }
                 try Self.appendAssistantEvent(db, taskID: id, kind: status.rawValue,
-                    text: status == .scheduled ? "已设好：" + plan.reminders.map(AssistantDates.text).joined(separator: "、") : status == .needsInfo ? "有几件事需要你补充。" : "计划已准备好，等你确认范围。", time: Self.chatNow())
+                    text: status == .scheduled ? "已设好：" + (brief.recurrence.map { $0.label + "，下一次 " } ?? "") + plan.reminders.map(AssistantDates.text).joined(separator: "、") : status == .needsInfo ? "有几件事需要你补充。" : "计划已准备好，等你确认范围。", time: Self.chatNow())
             }
         }
     }
@@ -145,10 +152,17 @@ extension JotBloomStore {
             try row.bind(Self.assistantJSON(plan), at: 1); try row.bind(Self.chatNow(), at: 2); try row.bind(id, at: 3); try row.executeDone()
         }
     }
-    func confirmAssistantPlan(id: String, plan: AssistantPlan, now: Int64) async throws {
+    func confirmAssistantPlan(id: String, plan: AssistantPlan, now: Int64, searchEngine: AssistantSearchEngine? = nil) async throws {
         try await performAsync { db in
             try db.transaction {
                 guard let task = try Self.assistantTask(id, db: db), task.status == .planReady else { throw AssistantError.invalidTransition }
+                var plan = plan
+                let zone = plan.recurrenceZone.flatMap(TimeZone.init(identifier:)) ?? .current
+                if task.brief?.needsWork == false, let rule = plan.brief.recurrence {
+                    guard let first = rule.next(after: now, zone: zone) else { throw AssistantError.invalidTransition }
+                    plan.recurrenceZone = zone.identifier
+                    plan.reminders = [first]
+                }
                 guard !plan.brief.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !plan.outputDirectory.isEmpty else { throw AssistantError.empty }
                 let occupied = try db.prepare("SELECT id FROM assistant_tasks WHERE id!=? AND output_directory=? LIMIT 1", operation: "check_unique_task_output")
                 try occupied.bind(id, at: 1); try occupied.bind(plan.outputDirectory, at: 2)
@@ -156,16 +170,21 @@ extension JotBloomStore {
                 let answers = try db.prepare("SELECT payload_json,answer_json FROM assistant_questions WHERE task_id=? AND answered_at_ms IS NOT NULL AND kind IN ('clarify','adjust') ORDER BY created_at_ms", operation: "freeze_confirmed_answers")
                 try answers.bind(id, at: 1); var confirmedAnswers: [String] = []
                 while try answers.stepRow() { confirmedAnswers.append(String((answers.text(at: 0) + "\n" + answers.text(at: 1)).prefix(8000))) }
+                try Self.confirmMemories(db,task: task,choices: plan.memoryChoices ?? [])
                 let scope = TaskScope(goal: plan.brief.summary, doneCriteria: plan.brief.doneCriteria,
                     materials: plan.materials.filter { $0.selected && $0.available }.map(\.attachment), autoFind: plan.autoFind,
-                    allowCodex: plan.allowCodex, allowNetwork: plan.allowNetwork, confirmedAnswers: confirmedAnswers, permissionMode: plan.permissionMode, workingDirectory: plan.allowCodex ? plan.workingDirectory : nil, outputDirectory: plan.outputDirectory)
+                    allowCodex: plan.allowCodex, allowNetwork: plan.allowNetwork, searchEngine: searchEngine, confirmedAnswers: confirmedAnswers, permissionMode: plan.permissionMode, workingDirectory: plan.allowCodex ? plan.workingDirectory : nil, outputDirectory: plan.outputDirectory)
                 let status = try TaskTransition.next(from: task.status, event: task.brief?.needsWork == false ? .userConfirmedReminder : .userConfirmedWork).rawValue
                 let row = try db.prepare("UPDATE assistant_tasks SET scope_json=?,plan_json=?,status=?,due_at_ms=?,output_directory=?,allow_network=?,agent=?,updated_at_ms=? WHERE id=?", operation: "confirm_assistant_scope")
                 try row.bind(Self.assistantJSON(scope), at: 1); try row.bind(Self.assistantJSON(plan), at: 2); try row.bind(status, at: 3)
                 if let due = plan.dueAt { try row.bind(due, at: 4) } else { try row.bind(nil as String?, at: 4) }; try row.bind(plan.outputDirectory, at: 5); try row.bind(Int64(plan.allowNetwork ? 1 : 0), at: 6)
                 try row.bind(plan.allowCodex ? "codex" : nil, at: 7); try row.bind(now, at: 8); try row.bind(id, at: 9); try row.executeDone()
                 try Self.replaceAssistantMaterials(db, id: id, values: plan.materials)
-                try Self.insertAssistantReminders(db, id: id, times: plan.reminders.filter { $0 > now }, origins: plan.reminderOrigins ?? [:])
+                if status == "scheduled", let rule = plan.brief.recurrence, let first = plan.reminders.first {
+                    try Self.startSeries(db, id: id, rule: rule, first: first, zone: zone)
+                } else {
+                    try Self.insertAssistantReminders(db, id: id, times: plan.reminders.filter { $0 > now }, origins: plan.reminderOrigins ?? [:])
+                }
                 try Self.appendAssistantEvent(db, taskID: id, kind: "scopeConfirmed", text: "你确认了目标和范围，资料尚未发送。", time: now)
             }
         }

@@ -12,7 +12,7 @@ final class AssistantRemainingRequirementsTests: XCTestCase {
         try mode.write(to: root.appendingPathComponent("codex.mode"), atomically: true, encoding: .utf8)
         let store = try JotBloomStore(dataDirectoryURL: root.appendingPathComponent("data")); defer { store.close() }
         let service = AgentTaskService(store: store)
-        let result = await service.check(custom: executable.path)
+        let result = await service.check(custom: executable.path, discover: false)
         XCTAssertEqual(result.status, expected)
         XCTAssertEqual(result.ready, expected == .ready)
         XCTAssertEqual(result.version, "codex-cli 0.0.0-fixture")

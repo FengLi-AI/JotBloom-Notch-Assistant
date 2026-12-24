@@ -1,4 +1,5 @@
 import AppKit
+import JotBloomCore
 import SwiftUI
 
 /// Optional modules are supplied by the assembling app, never downloaded or
@@ -12,6 +13,10 @@ struct ApplicationExtensionContext {
     let showSettings: () -> Void
     let canSaveInspiration: () -> Bool
     let saveInspiration: (String) async throws -> Void
+    var notifyCodexCompletion: (IslandContent.CodexSource) -> Void = { _ in }
+    var clearCodexCompletions: (Set<IslandContent.CodexSource>) -> Void = { _ in }
+    var menuVisible: () -> Bool = { false }
+    var showMenuCompanion: (CGImage?) -> Void = { _ in }
 }
 
 @MainActor
@@ -23,15 +28,19 @@ enum CaptureFeedbackEvent {
 protocol ApplicationExtending: AnyObject {
     init()
     var settingsTitle: String { get }
+    var allowsPanelCapture: Bool { get }
     var settingsView: AnyView { get }
     func start(context: ApplicationExtensionContext)
     func panelVisibilityDidChange(_ visible: Bool)
+    func screenLayoutDidChange()
     func stop()
     func makeHotZoneView(onActivate: @escaping () -> Void) -> NSView?
     func captureFeedback(_ event: CaptureFeedbackEvent)
 }
 
 extension ApplicationExtending {
+    var allowsPanelCapture: Bool { true }
+    func screenLayoutDidChange() {}
     func makeHotZoneView(onActivate: @escaping () -> Void) -> NSView? { nil }
     func captureFeedback(_ event: CaptureFeedbackEvent) {}
 }

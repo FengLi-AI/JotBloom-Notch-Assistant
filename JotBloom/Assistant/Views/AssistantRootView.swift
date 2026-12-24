@@ -14,7 +14,7 @@ struct AssistantRootView: View {
         Group {
             switch panel.assistantRoute {
             case .conversation, .tasks:
-                ChatView(model: chat, onCopy: onCopy, assistantModel: model,
+                ChatView(model: chat, onCopy: onCopy, studioPanel: panel, assistantModel: model,
                          assistantTasks: Dictionary(uniqueKeysWithValues: model.tasks.map { ($0.id, $0) }),
                          assistantLinks: model.links, savingTurns: model.savingTurns,
                          taskEntryTitle: model.coordinator.entryTitle, taskNeedsAttention: model.coordinator.attentionCount > 0,
@@ -35,43 +35,100 @@ struct AssistantRootView: View {
                 HStack {
                     Text(feedback).font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
                     Button("知道了") { model.feedback = nil }.buttonStyle(.plain)
-                }.padding(12).background(BloomTheme.surface)
+                }.padding(12).background(panel.modern ? StudioPalette.well : BloomTheme.surface)
             }
         }
     }
 }
 
 struct TaskListView: View {
+    @Environment(\.isStudio) private var studio
     @ObservedObject var model: AssistantViewModel
     let onOpen: (String) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScrollView {
+            StudioScroll {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    DiscoveryListSection(model: model, onOpen: onOpen)
                     if !model.coordinator.ready {
                         Text(model.coordinator.feedback ?? "正在读取任务…").foregroundStyle(BloomTheme.muted)
                         if model.coordinator.feedback != nil {
                             Button("重试") { Task { await model.coordinator.start() } }.buttonStyle(BloomButtonStyle())
                         }
-                    } else if !model.tasks.contains(where: { $0.status.group != nil }) {
+                    } else if !studio && !model.tasks.contains(where: { $0.status.group != nil }) {
                         Text("还没有任务。在回答下方点“当任务办”，或把资料交给助手。")
                             .foregroundStyle(BloomTheme.muted).padding(.vertical, 20)
                     }
                     ForEach(AssistantTaskGroup.allCases) { group in
                         let tasks = model.tasks.filter { model.coordinator.group(for: $0) == group }
                         if !tasks.isEmpty {
-                            Text("\(group.rawValue) \(tasks.count)").font(BloomTypography.font(11, role: .label))
-                                .foregroundStyle(BloomTheme.muted).padding(.top, 8)
+                            if studio {
+                                HStack(spacing: 8) {
+                                    Text(group.rawValue).font(.system(size: 14, weight: .semibold))
+                                    Text("\(tasks.count)").font(.system(size: 12, weight: .medium)).monospacedDigit()
+                                        .foregroundStyle(group == .attention ? StudioPalette.attention : StudioPalette.tertiary)
+                                }.padding(.leading, 4).padding(.top, 12).padding(.bottom, 3)
+                                    .accessibilityAddTraits(.isHeader)
+                            } else {
+                                Text("\(group.rawValue) \(tasks.count)").font(BloomTypography.font(11, role: .label))
+                                    .foregroundStyle(BloomTheme.muted).padding(.top, 8)
+                            }
                             ForEach(tasks) { task in TaskTurnCardView(task: task, onOpen: { onOpen(task.id) }) }
                         }
                     }
-                }.padding(.bottom, 44)
+                }.padding(.bottom, studio ? 14 : 44)
             }
         }
     }
 }
 
 struct TaskTurnCardView: View {
+    @Environment(\.isStudio) private var studio
+    private var statusSymbol: String {
+        switch task.status {
+        case .completed: return "checkmark.circle.fill"
+        case .failed, .interrupted: return "exclamationmark.circle"
+        case .needsInfo, .waitingUser: return "questionmark.bubble"
+        case .scheduled: return "calendar.badge.clock"
+        case .planReady: return "list.bullet.clipboard"
+        case .queued: return "clock"
+        default: return "circle.dotted"
+        }
+    }
+    private var statusColor: Color {
+        if task.status == .failed { return BloomTheme.danger }
+        if task.status.group == .attention { return StudioPalette.attention }
+        if task.status.group == .scheduled { return StudioPalette.secondary }
+        return StudioPalette.signal
+    }
+
+    private var studioRow: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 12) {
+                StudioGlyph(statusSymbol, 18)
+                    .foregroundStyle(statusColor).frame(width: 24)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(task.title).font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(StudioPalette.text).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if task.status == .scheduled, let rule = task.brief?.recurrence {
+                            Text(rule.label)
+                        } else if let due = task.dueAt {
+                            Text("截止 " + SavedTime.text(due))
+                        } else { Text(SavedTime.text(task.updatedAt)) }
+                    }
+                    .font(.system(size: 11)).foregroundStyle(StudioPalette.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 5)
+                Text(task.errorCode == "modelNotConfigured" ? "设置模型" : task.status.title)
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(statusColor).lineLimit(1)
+                StudioGlyph("chevron.right", 11).foregroundStyle(StudioPalette.tertiary)
+            }
+            .padding(.horizontal, 14).frame(height: 63).contentShape(Rectangle())
+            .background(StudioPalette.well, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }.buttonStyle(StudioPress(radius: 13))
+            .accessibilityHint("查看任务详情")
+    }
     let task: AssistantTask
     let onOpen: () -> Void
     private var dotColor: Color {
@@ -82,11 +139,16 @@ struct TaskTurnCardView: View {
     var body: some View {
         if task.status == .cancelled {
             Text("已取消《\(task.title)》").font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
+        } else if studio {
+            studioRow
         } else {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
                     Circle().fill(dotColor).frame(width: 6, height: 6)
-                    Text(task.title).font(BloomTypography.font(13, role: .label)).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(task.title).font(BloomTypography.font(13, role: .label)).lineLimit(1)
+                        if task.status == .scheduled, let rule = task.brief?.recurrence { Text(rule.label).font(.caption).foregroundStyle(BloomTheme.muted) }
+                    }
                     Spacer(minLength: 8)
                     Text(task.errorCode == "modelNotConfigured" ? "先配置模型" : task.status.title)
                         .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted).lineLimit(1)
@@ -99,6 +161,8 @@ struct TaskTurnCardView: View {
 }
 
 struct TaskDetailView: View {
+    @Environment(\.isStudio) private var studio
+
     @ObservedObject var model: AssistantViewModel
     let taskID: String
     let onSettings: () -> Void
@@ -106,20 +170,49 @@ struct TaskDetailView: View {
     var onCopy: (String) -> Bool = { _ in false }
     @State private var allEvents = false
     @State private var deleting = false
+    @State private var copied = false
     @State private var reminders: [AssistantReminder] = []
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button(action: onBack) { BloomActionLabel(title: "返回", symbol: "chevron.left") }
-                .buttonStyle(BloomButtonStyle()).frame(height: 32)
+            if !studio {
+                Button(action: onBack) { BloomActionLabel(title: "返回", symbol: "chevron.left") }
+                    .buttonStyle(BloomButtonStyle()).frame(height: 32)
+            }
             if let task = model.task(taskID) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack(alignment: .top) {
-                            Text(task.title).font(BloomTypography.font(18, role: .label)).textSelection(.enabled)
+                StudioScroll {
+                    VStack(alignment: .leading, spacing: studio ? 14 : 18) {
+                        HStack(alignment: studio ? .firstTextBaseline : .top) {
+                            Text(task.title).font(BloomTypography.font(studio ? 19 : 18, role: .label)).textSelection(.enabled)
                             Spacer()
-                            Text(task.status.title).font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
+                            Text(task.status.title).font(BloomTypography.font(12))
+                                .foregroundStyle(studio ? (task.status.group == .attention ? StudioPalette.attention : StudioPalette.signal) : BloomTheme.muted)
+                                .fixedSize()
                         }
-                        if !task.status.isTerminal || task.scope == nil {
+                        if studio, task.scope == nil, let summary = task.resultSummary, !summary.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    label("结果")
+                                    Spacer()
+                                    StudioTool(title: copied ? "已复制" : "复制结果",
+                                               symbol: copied ? "checkmark" : "doc.on.doc", active: copied, size: 28) {
+                                        copied = onCopy(summary)
+                                    }
+                                    .task(id: copied) {
+                                        guard copied else { return }
+                                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                                        if !Task.isCancelled { copied = false }
+                                    }
+                                }
+                                Text(summary).textSelection(.enabled)
+                                    .foregroundStyle(StudioPalette.text)
+                                    .lineSpacing(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(.horizontal, 14).padding(.top, 6).padding(.bottom, 14)
+                            .background(StudioPalette.well, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        if !task.status.isTerminal || task.brief?.recurrence != nil ||
+                            (task.scope == nil && (!studio || task.status != .completed)) {
                             AssistantTaskActionView(model: model, task: task, onSettings: onSettings).id(task.updatedAt)
                         }
                         if let due = task.dueAt { section("截止时间", text: SavedTime.text(due)) }
@@ -134,11 +227,12 @@ struct TaskDetailView: View {
                                     section("结果位置", text: scope.outputDirectory)
                                 }.padding(.top, 10)
                             }.font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
-                        } else {
+                        } else if !studio || task.rawInput != task.title {
                             section("你交办的事", text: task.rawInput.isEmpty ? "处理所附资料，具体要求待确认。" : task.rawInput)
                         }
                         if task.scope != nil {
                             AssistantExecutionDetailView(model: model, task: task, onCopy: onCopy)
+                            if task.status == .completed { TaskMemorySuggestion(memory: model.coordinator.memory,taskID: task.id) }
                         }
                         if task.scope == nil && !model.materials.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -162,7 +256,7 @@ struct TaskDetailView: View {
                                 if model.events.count > 5 { Button(allEvents ? "收起记录" : "展开全部") { allEvents.toggle() }.buttonStyle(.plain) }
                             }
                         }
-                        if task.scope == nil, let summary = task.resultSummary { section("结果", text: summary) }
+                        if !studio, task.scope == nil, let summary = task.resultSummary { section("结果", text: summary) }
                         HStack {
                             if !task.status.isTerminal {
                                 Button(task.scope == nil ? "取消任务" : "停止任务") { Task { if await model.cancel(taskID) { onBack() } } }.buttonStyle(BloomButtonStyle())
@@ -171,10 +265,12 @@ struct TaskDetailView: View {
                             }
                             Spacer()
                         }
-                    }.font(BloomTypography.font(13)).padding(.bottom, 44)
+                    }.font(BloomTypography.font(studio ? 14 : 13)).padding(.bottom, studio ? 16 : 44)
                 }
             } else { Text("这件事已删除").foregroundStyle(BloomTheme.muted); Spacer() }
-        }.padding(16).task(id: model.task(taskID)?.updatedAt) {
+        }
+        .padding(.horizontal, 16).padding(.vertical, studio ? 6 : 16)
+        .task(id: model.task(taskID)?.updatedAt) {
             await model.loadDetail(taskID)
             reminders = ((try? await model.coordinator.pendingReminders()) ?? []).filter { $0.taskID == taskID && $0.state == "pending" }
         }
@@ -182,7 +278,10 @@ struct TaskDetailView: View {
                 Button("删除任务", role: .destructive) { Task { if await model.delete(taskID) { onBack() } } }
             } message: { Text("只移除任务记录，结果文件仍保留在原文件夹。") }
     }
-    private func label(_ title: String) -> some View { Text(title).font(BloomTypography.font(12, role: .label)) }
+    private func label(_ title: String) -> some View {
+        Text(title).font(BloomTypography.font(studio ? 13 : 12, role: .label))
+            .foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.text)
+    }
     private func section(_ title: String, text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) { label(title); Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
     }
@@ -201,7 +300,7 @@ struct ComposerAttachmentRow: View {
             } else { rows }
             if attachments.count > 3 {
                 Button(expanded ? "收起附件" : "+\(attachments.count - 3)") { expanded.toggle() }
-                    .font(BloomTypography.font(11, role: .label)).foregroundStyle(BloomTheme.blue)
+                    .font(BloomTypography.font(11, role: .label)).bloomLinkTone()
                     .buttonStyle(.plain).frame(minHeight: 22)
             }
         }

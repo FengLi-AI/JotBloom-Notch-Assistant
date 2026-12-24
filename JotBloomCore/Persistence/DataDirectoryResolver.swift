@@ -1,4 +1,66 @@
+import Darwin
 import Foundation
+
+/// Preview installations own one fixed workspace. They never read a release
+/// location record, follow a migration, or accept an existing unmarked store.
+public enum PreviewWorkspace: String, CaseIterable {
+    case evaluation = "com.jotbloom.mengsheng.studio2"
+    case polish = "com.jotbloom.mengsheng.studio2.polish"
+    case development = "com.jotbloom.mengsheng.studio2.debug"
+    case assistant = "com.jotbloom.mengsheng.studio2.assistant"
+
+    public func directory() throws -> URL {
+        let support = try FileManager.default.url(for: .applicationSupportDirectory,
+            in: .userDomainMask, appropriateFor: nil, create: true)
+        return try prepare(in: support)
+    }
+
+    func prepare(in support: URL) throws -> URL {
+        let identifier = rawValue
+        let fm = FileManager.default
+        let root = support.appendingPathComponent(identifier, isDirectory: true)
+        let marker = root.appendingPathComponent(".studio-workspace")
+        let stamp = Data((identifier + "\n").utf8)
+        if try !Self.check(root, directory: true) {
+            try fm.createDirectory(at: root, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+        }
+        if try Self.check(marker, directory: false) {
+            guard try Data(contentsOf: marker) == stamp else { throw SettingsError.unavailableDirectory }
+        } else {
+            guard try fm.contentsOfDirectory(atPath: root.path).isEmpty else {
+                throw SettingsError.unavailableDirectory
+            }
+            try stamp.write(to: marker, options: .withoutOverwriting)
+        }
+        try Self.validateFiles(in: root)
+        return root
+    }
+
+    private static func check(_ url: URL, directory: Bool) throws -> Bool {
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            guard errno == ENOENT else { throw SettingsError.unavailableDirectory }
+            return false
+        }
+        guard directory ? (info.st_mode & S_IFMT == S_IFDIR)
+                : (info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1)
+        else { throw SettingsError.unavailableDirectory }
+        return true
+    }
+
+    static func validateFiles(in root: URL) throws {
+        for name in ["data-location-v1.json", "data-migration-v1.json"] {
+            if try check(root.appendingPathComponent(name), directory: false) {
+                throw SettingsError.unavailableDirectory
+            }
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            _ = try check(root.appendingPathComponent(DataDirectoryResolver.databaseFileName + suffix), directory: false)
+        }
+        _ = try check(root.appendingPathComponent(DataDirectoryResolver.clipboardDirectoryName), directory: true)
+    }
+}
 
 public enum DataDirectoryResolver {
     public static let bundleIdentifier = "com.jotbloom.mengsheng"
@@ -40,9 +102,10 @@ public enum DataDirectoryResolver {
             throw PersistenceError.invalidDebugDataDirectory(path: candidate.path)
         }
 
-        let production = try productionDirectory(fileManager: fileManager)
-            .resolvingSymlinksInPath()
-        guard candidate != production else {
+        // A permitted temporary directory can still contain a link to a live database.
+        do {
+            try PreviewWorkspace.validateFiles(in: candidate)
+        } catch {
             throw PersistenceError.invalidDebugDataDirectory(path: candidate.path)
         }
 

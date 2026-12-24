@@ -7,6 +7,7 @@ public struct IslandGeometry: Equatable, Sendable {
     public var height: CGFloat
     public var bottomRadius: CGFloat
     public var shoulderRadius: CGFloat
+    public var studio = false
     public init(width: CGFloat, height: CGFloat, bottomRadius: CGFloat, shoulderRadius: CGFloat) {
         self.width = width; self.height = height
         self.bottomRadius = bottomRadius; self.shoulderRadius = shoulderRadius
@@ -15,6 +16,12 @@ public struct IslandGeometry: Equatable, Sendable {
     public func path(in canvas: CGRect) -> CGPath {
         let rect = CGRect(x: canvas.midX - max(0, width) / 2, y: canvas.minY,
                           width: max(0, width), height: max(0, height))
+        if studio {
+            var flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: rect.minY + rect.maxY)
+            let path = PanelContour.path(in: rect, attached: shoulderRadius > 0,
+                                         radius: bottomRadius, shoulder: shoulderRadius)
+            return path.copy(using: &flip) ?? path
+        }
         let s = max(0, min(shoulderRadius, rect.height * 0.45))
         let r = max(0, min(bottomRadius, rect.height - s, rect.width / 2))
         if s == 0 {

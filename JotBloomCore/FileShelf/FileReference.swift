@@ -78,13 +78,16 @@ public struct FileReference: Codable, Equatable, Identifiable, Sendable {
         return value
     }
 
-    private static func inspect(_ url: URL) throws -> (identity: String, directory: Bool) {
+    fileprivate static func inspect(_ url: URL, opened: stat? = nil) throws -> (identity: String, directory: Bool) {
         var metadata = stat()
         let status = url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return Int32(-1) }
             return lstat(path, &metadata)
         }
         guard status == 0 else { throw FileReferenceError.unavailable }
+        if let opened {
+            guard opened.st_dev == metadata.st_dev, opened.st_ino == metadata.st_ino else { throw FileReferenceError.replaced }
+        }
         // File Provider placeholders are not all iCloud ubiquitous items.
         // Check metadata before any bookmark or thumbnail request can hydrate them.
         guard metadata.st_flags & UInt32(SF_DATALESS) == 0 else { throw FileReferenceError.notDownloaded }
@@ -103,6 +106,57 @@ public struct FileReference: Codable, Equatable, Identifiable, Sendable {
         // Birth time also distinguishes a later file if the filesystem reuses an inode.
         let birth = metadata.st_birthtimespec
         return ("\(volumeIdentity):\(inode):\(birth.tv_sec):\(birth.tv_nsec)", values.isDirectory == true)
+    }
+}
+
+/// Transient data for the single item the user requested. Never put the
+/// contents in a shelf record, a bookmark, or a thumbnail cache.
+public enum ShelfInspectionContent: Sendable {
+    case quickLook(URL)
+    case text(String)
+    case markdown(AttributedString)
+
+    public static func load(_ reference: FileReference) throws -> Self {
+        let file = try reference.resolved()
+        let url = file.url
+        let ext = url.pathExtension.lowercased()
+        // System Quick Look remains responsible for other formats, nonlocal
+        // volumes and large files. Never read ahead into neighboring items.
+        let limit = 48 * 1024
+        guard file.kind != .folder, ["txt", "md", "markdown"].contains(ext),
+              let info = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .fileSizeKey]),
+              info.volumeIsLocal == true, let size = info.fileSize, size <= limit else { return .quickLook(url) }
+        let fd = url.withUnsafeFileSystemRepresentation { path in
+            path.map { open($0, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK) } ?? -1
+        }
+        guard fd >= 0 else { throw FileReferenceError.unavailable }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
+              metadata.st_flags & UInt32(SF_DATALESS) == 0 else { throw FileReferenceError.unavailable }
+        // Verify the descriptor itself. The pathname could have been replaced
+        // since resolving its bookmark.
+        guard try FileReference.inspect(url, opened: metadata).identity == file.identity else { throw FileReferenceError.replaced }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count == metadata.st_size, data.count <= limit, !data.contains(0),
+              var text = String(data: data, encoding: .utf8) else { return .quickLook(url) }
+        if text.hasPrefix("\u{feff}") { text.removeFirst() }
+        guard ext != "txt", !text.isEmpty, let document = try? AttributedString(markdown: text),
+              !document.characters.isEmpty, document.runs.count < 1024 else { return .text(text) }
+        // Leave unsupported rich material intact. No WebView, remote images
+        // or embedded scripts are needed to read a short local note.
+        for run in document.runs {
+            if run.imageURL != nil || run.inlinePresentationIntent?.contains(.inlineHTML) == true ||
+                run.inlinePresentationIntent?.contains(.blockHTML) == true { return .text(text) }
+            for component in run.presentationIntent?.components ?? [] {
+                switch component.kind {
+                case .paragraph, .listItem, .orderedList, .unorderedList, .header, .blockQuote, .codeBlock: break
+                default: return .text(text)
+                }
+            }
+        }
+        return .markdown(document)
     }
 }
 

@@ -74,21 +74,42 @@ extension JotBloomStore {
             guard try connection.changesCount() == 1 else { throw PromptError.missing }
         }
     }
-    public func savePromptEdits(id: Int64, title: String, content: String, asNew: Bool, token: String, timestamp: Int64) async throws -> Int64 {
+    public func savePromptEdits(id: Int64, title: String, content: String, asNew: Bool, token: String,
+                                timestamp: Int64, automaticTitle: Bool = false) async throws -> Int64 {
+        try await writePrompt(originalID: id, title: title, content: content, asNew: asNew,
+                              token: token, timestamp: timestamp, automaticTitle: automaticTitle)
+    }
+
+    /// A new library item is independent of the quick note draft.
+    public func createPrompt(title: String, content: String, token: String, timestamp: Int64) async throws -> Int64 {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await writePrompt(originalID: nil, title: cleanTitle, content: content, asNew: true,
+                                     token: token, timestamp: timestamp, automaticTitle: cleanTitle.isEmpty)
+    }
+
+    private func writePrompt(originalID: Int64?, title: String, content: String, asNew: Bool,
+                             token: String, timestamp: Int64, automaticTitle: Bool) async throws -> Int64 {
         try PromptText.validate(content)
+        let title = automaticTitle
+            ? String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(while: { !$0.isNewline }).prefix(30))
+            : title
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PromptError.invalidTitle }
         return try await performAsync { connection in
             try connection.transaction {
-                guard try Self.findPrompt(id: id, connection: connection) != nil else { throw PromptError.missing }
-                var target = id
+                if let originalID, try Self.findPrompt(id: originalID, connection: connection) == nil { throw PromptError.missing }
+                let target: Int64
                 if asNew {
                     let old = try connection.prepare("SELECT id FROM prompts WHERE submission_token = ?", operation: "find_save_as_submission")
                     try old.bind(token, at: 1)
                     if try old.stepRow() { return old.int64(at: 0) }
                     target = try Self.insertPrompt(content: content, origin: "input", sourceID: nil, name: nil, bundle: nil, token: token, timestamp: timestamp, connection: connection)
-                }
-                let update = try connection.prepare("UPDATE prompts SET title = ?, content = ?, title_source = 'user', title_revision = title_revision + 1 WHERE id = ?", operation: "save_prompt_edits")
-                try update.bind(title, at: 1); try update.bind(content, at: 2); try update.bind(target, at: 3)
+                } else if let originalID { target = originalID }
+                else { throw PromptError.missing }
+                let update = try connection.prepare("UPDATE prompts SET title = ?, content = ?, title_source = ?, title_revision = title_revision + 1 WHERE id = ?", operation: "save_prompt_edits")
+                try update.bind(title, at: 1)
+                try update.bind(content, at: 2)
+                try update.bind(automaticTitle ? ValueSource.fallback.rawValue : ValueSource.user.rawValue, at: 3)
+                try update.bind(target, at: 4)
                 try update.executeDone()
                 return target
             }

@@ -32,10 +32,12 @@ public struct InspirationFeedback: Equatable, Sendable {
 
     public let kind: Kind
     public let message: String
+    public let savedID: Int64?
 
-    public init(kind: Kind, message: String) {
+    public init(kind: Kind, message: String, savedID: Int64? = nil) {
         self.kind = kind
         self.message = message
+        self.savedID = savedID
     }
 }
 
@@ -43,9 +45,23 @@ public struct InspirationFeedback: Equatable, Sendable {
 public final class InspirationInputViewModel: ObservableObject {
     @Published public var text = "" {
         didSet {
+            cachedCount = nil
+            hasContent = InspirationTextParser.hasContent(text)
             handleTextChange()
         }
     }
+
+    // Selection changes, hover feedback, and the parked strip can all
+    // redraw for one edit. Count graphemes only when a view needs them.
+    public private(set) var hasContent = false
+    private var cachedCount: Int?
+    public var characterCount: Int {
+        if let cachedCount { return cachedCount }
+        let count = text.count
+        cachedCount = count
+        return count
+    }
+
     @Published public private(set) var recentInspirations: [Inspiration] = []
     @Published public private(set) var feedback: InspirationFeedback?
     @Published public private(set) var isReady = false
@@ -66,9 +82,7 @@ public final class InspirationInputViewModel: ObservableObject {
     }
 
     public var canSave: Bool {
-        isReady
-            && !isSaving
-            && InspirationTextParser.parse(text) != nil
+        isReady && !isSaving && hasContent
     }
 
     public var hasPendingSave: Bool {
@@ -175,6 +189,33 @@ public final class InspirationInputViewModel: ObservableObject {
                 recentTask = nil
             }
         }
+    }
+
+    /// A drop on “追加速记” never replaces an active selection. Commit the
+    /// entire draft synchronously before acknowledging the host drag. This
+    /// also works when the user has parked the app or opened another tool.
+    @discardableResult
+    public func appendDroppedText(_ incoming: String) -> Bool {
+        guard isReady, !hasPendingSave, InspirationTextParser.hasContent(incoming) else { return false }
+        let separated = text.isEmpty || text.last?.isNewline == true || incoming.first?.isNewline == true
+        let next = text + (separated ? "" : "\n") + incoming
+        do {
+            try store.persistDraftSynchronously(kind: .inspiration, content: next, updatedAtUTCms: nowUTCms())
+        } catch {
+            return false
+        }
+
+        draftTask?.cancel()
+        draftTask = nil
+        draftRevision &+= 1
+        isApplyingStoredState = true
+        text = next
+        isApplyingStoredState = false
+        feedbackTask?.cancel()
+        feedback = nil
+        canUndoClear = false
+        clearedText = nil
+        return true
     }
 
     public func save() {
@@ -384,18 +425,19 @@ public final class InspirationInputViewModel: ObservableObject {
             )
         }
 
-        feedback = InspirationFeedback(kind: .success, message: "已保存")
+        feedback = InspirationFeedback(kind: .success, message: "已保存", savedID: inspiration.id)
+        expireSuccess(after: 800_000_000)
+    }
+
+    /// Keep the timer with the draft so switching tools cannot replay the receipt.
+    /// The independent undo buffer lives until the next edit.
+    public func expireSuccess(after nanoseconds: UInt64) {
+        guard let receipt = feedback, receipt.kind == .success else { return }
         feedbackTask?.cancel()
         feedbackTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 800_000_000)
-                guard !Task.isCancelled else { return }
-                if self?.feedback?.kind == .success {
-                    self?.feedback = nil
-                }
-            } catch {
-                return
-            }
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            guard !Task.isCancelled, self?.feedback == receipt else { return }
+            self?.feedback = nil
         }
     }
 

@@ -39,16 +39,27 @@ extension JotBloomStore {
     }
 
     public func chatContext() async throws -> [ChatTurn] {
-        try await performAsync { db in
-            let query = try db.prepare(Self.chatSelect + " AND a.state='complete' ORDER BY a.id DESC", operation: "chat_context")
-            var turns: [ChatTurn] = [], budget = 0
-            while try query.stepRow() {
-                let turn = try Self.decodeChat(query)
-                turns.append(turn); budget += ChatContext.estimate(turn.user) + ChatContext.estimate(turn.answer)
-                if turns.count >= 3 && budget > 8000 { break }
-            }
-            return turns.reversed()
+        try await performAsync { try Self.chatHistory($0, permitting: []) }
+    }
+
+    static func chatHistory(_ db: SQLiteConnection,permitting texts: [String]) throws -> [ChatTurn] {
+        // A prior reply can repeat memory. Include it only when all of that turn's
+        // references are still permitted for this particular outgoing request.
+        let filter = texts.isEmpty ? externalChatFilter : """
+             \(externalReceiptFilter) AND (a.memory_context=0 OR EXISTS(
+               SELECT 1 FROM assistant_memory_turns mt WHERE mt.message_id=a.id AND mt.attempt_token=a.attempt_token AND mt.kind='used'
+               AND NOT EXISTS(SELECT 1 FROM json_each(mt.payload,'$.texts') old
+                              WHERE old.value NOT IN (SELECT value FROM json_each(?)))))
+            """
+        let query = try db.prepare(chatSelect + filter + " AND a.state='complete' ORDER BY a.id DESC",operation: "chat_context")
+        if !texts.isEmpty { try query.bind(assistantJSON(texts), at: 1) }
+        var turns: [ChatTurn] = [], budget = 0
+        while try query.stepRow() {
+            let turn = try decodeChat(query)
+            turns.append(turn); budget += ChatContext.estimate(turn.user) + ChatContext.estimate(turn.answer)
+            if turns.count >= 3 && budget > 8000 { break }
         }
+        return turns.reversed()
     }
 
     public func submitChat(_ text: String, token: String, source: DraftKind, systemPrompt: String = ChatContext.system) async throws -> ChatTurn {
@@ -81,7 +92,7 @@ extension JotBloomStore {
         try await performAsync { db in
             let attempt = UUID().uuidString
             let update = try db.prepare("""
-                UPDATE chat_messages SET attempt_token=?,state='waiting',error_code=NULL
+                UPDATE chat_messages SET attempt_token=?,state='waiting',error_code=NULL,memory_context=0
                 WHERE id=? AND attempt_token=? AND state IN ('stopped','failed','interrupted','length')
                 AND id=(SELECT MAX(m.id) FROM chat_messages m WHERE m.session_id=chat_messages.session_id)
                 AND session_id=(SELECT id FROM chat_sessions WHERE token=? AND slot=1)

@@ -15,6 +15,10 @@ struct AssistantExecutionActionView: View {
                 AssistantAgentQuestionView(model: model, taskID: task.id, question: question).id(question.id)
             } else if task.status == .waitingUser, let question {
                 Text(question.text).font(BloomTypography.font(13, role: .label)).fixedSize(horizontal: false, vertical: true)
+                if question.kind == "searchSetup" {
+                    AssistantSearchSettingsView(coordinator: model.coordinator, settings: model.coordinator.agentSettings,
+                                                pinned: task.scope?.searchEngine ?? model.coordinator.agentSettings.searchEngine, interaction: model.onSystemInteraction)
+                }
                 ForEach(question.candidates) { item in
                     Toggle(item.title, isOn: Binding(get: { selected.contains(item.id) }, set: { if $0 { selected.insert(item.id) } else { selected.remove(item.id) } }))
                         .font(BloomTypography.font(12))
@@ -98,27 +102,47 @@ struct AssistantExecutionDetailView: View {
                             Spacer(minLength: 8)
                             if let step = steps.first(where: { event.kind == "step:\($0.id)" && $0.undo != nil }) {
                                 if step.undone { Text("已撤销").font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted) }
-                                else { Button("撤销") { run { try await model.coordinator.undoExecution(task.id, step: step.id) } }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue) }
+                                else { Button("撤销") { run { try await model.coordinator.undoExecution(task.id, step: step.id) } }.buttonStyle(.plain).bloomLinkTone() }
                             }
                         }
                     }
-                    if importantEvents.count > 3 { Button(allEvents ? "收起记录" : "展开关键记录") { allEvents.toggle() }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue) }
+                    if importantEvents.count > 3 { Button(allEvents ? "收起记录" : "展开关键记录") { allEvents.toggle() }.buttonStyle(.plain).bloomLinkTone() }
                 }
             }
             if let summary = task.resultSummary { VStack(alignment: .leading, spacing: 8) { label("结果"); Text(summary).textSelection(.enabled) } }
+            let searches = steps.filter { $0.state == "done" && $0.action.tool == .webSearch }
+            if !searches.isEmpty {
+                DisclosureGroup("公开搜索记录 · \(searches.count) 次") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(searches) { step in
+                            Text(step.action.args["query"]?.text ?? "").bold()
+                            Text(step.result).textSelection(.enabled).foregroundStyle(BloomTheme.muted)
+                        }
+                    }
+                }
+            }
+            let sources = steps.filter { $0.state == "done" && $0.action.tool == .readURL }.compactMap { $0.action.args["url"]?.text }
+            if !sources.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    label("已读取的网页来源")
+                    ForEach(Array(Set(sources)).sorted(), id: \.self) { source in
+                        if let url = URL(string: source) { Link(source, destination: url).textSelection(.enabled) }
+                    }
+                }
+            }
             if let agentSession, !agentSession.lastReply.isEmpty {
                 if task.status.isTerminal { DisclosureGroup("Codex 最后汇报") { Text(agentSession.lastReply).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) } }
             }
             if let work = task.scope?.workingDirectory {
                 HStack(alignment: .top) { Text("工作文件夹").font(BloomTypography.font(12, role: .label)); Text(work).lineLimit(2).truncationMode(.middle).foregroundStyle(BloomTheme.muted); Spacer(minLength: 8)
-                    Button("在访达中显示") { run { try await AssistantExternalActions.reveal(URL(fileURLWithPath: work), handoff: model.onExternalHandoff) } }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue) }
+                    Button("在访达中显示") { run { try await AssistantExternalActions.reveal(URL(fileURLWithPath: work), handoff: model.onExternalHandoff) } }.buttonStyle(.plain).bloomLinkTone() }
             }
             if let agentSession, !agentSession.changedFiles.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     label("修改的工作文件")
                     ForEach(agentSession.changedFiles, id: \.self) { path in
                         HStack { Text(path).lineLimit(2).truncationMode(.middle).textSelection(.enabled); Spacer(minLength: 8)
-                            Button("访达") { run { try await AssistantExternalActions.reveal(URL(fileURLWithPath: path), handoff: model.onExternalHandoff) } }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue) }
+                            Button("访达") { run { try await AssistantExternalActions.reveal(URL(fileURLWithPath: path), handoff: model.onExternalHandoff) } }.buttonStyle(.plain).bloomLinkTone() }
                     }
                     Text("命令产生的修改以 Codex 汇报为补充，请在项目中核对。") .foregroundStyle(BloomTheme.muted)
                 }

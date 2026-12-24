@@ -61,10 +61,22 @@ extension EnvironmentValues {
 }
 
 struct BloomSurface: ViewModifier {
+    @Environment(\.isStudio) private var studio
     @Environment(\.colorScheme) private var colorScheme
     var color: Color = BloomTheme.surface
     var radius: CGFloat = 20
-    func body(content: Content) -> some View {
+    @ViewBuilder func body(content: Content) -> some View {
+        if studio {
+            let shape = RoundedRectangle(cornerRadius: min(radius, 14), style: .continuous)
+            content.background {
+                shape.fill(StudioPalette.mapped(color))
+                    .overlay(shape.strokeBorder(StudioPalette.line.opacity(color == .clear ? 0 : 0.42), lineWidth: 0.65))
+            }
+        } else {
+            original(content)
+        }
+    }
+    private func original(_ content: Content) -> some View {
         content.background {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(color)
@@ -85,6 +97,7 @@ struct BloomSurface: ViewModifier {
 
 /// Continuous color drift with independent phases; only accent actions animate.
 struct BloomAccent: View {
+    @Environment(\.isStudio) private var studio
     @Environment(\.colorScheme) private var colorScheme
     var ai = false
     var moving = false
@@ -92,7 +105,11 @@ struct BloomAccent: View {
     @Environment(\.bloomVisible) private var visible
     @Environment(\.isEnabled) private var enabled
     @State private var phase = Double.random(in: 0...100)
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if studio { StudioPalette.solid }
+        else { classic }
+    }
+    private var classic: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !moving || reduceMotion || !visible || !enabled)) { context in
             let time = moving && !reduceMotion && enabled ? context.date.timeIntervalSinceReferenceDate * 0.32 + phase : phase
             GeometryReader { geometry in
@@ -116,8 +133,14 @@ struct BloomAccent: View {
 }
 
 struct BloomSelectionSurface: View {
+    @Environment(\.isStudio) private var studio
     var radius: CGFloat = 12
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if studio {
+            RoundedRectangle(cornerRadius: min(radius, 10), style: .continuous).fill(StudioPalette.solid)
+        } else { classic }
+    }
+    private var classic: some View {
         RoundedRectangle(cornerRadius: radius, style: .continuous)
             .fill(LinearGradient(colors: [BloomTheme.primary, BloomTheme.selectionEnd], startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -126,13 +149,36 @@ struct BloomSelectionSurface: View {
 }
 
 struct BloomButtonStyle: ButtonStyle {
+    @Environment(\.isStudio) private var studio
     @Environment(\.colorScheme) private var colorScheme
     var primary = false
     var ai = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.bloomReduceMotion) private var reduceMotion
     @State private var hovering = false
-    func makeBody(configuration: Configuration) -> some View {
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if studio {
+            let active = primary || ai
+            let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+            configuration.label
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(active ? StudioPalette.ink : StudioPalette.text)
+                .padding(.horizontal, 13)
+                .frame(minHeight: BloomTheme.buttonHeight)
+                .background {
+                    shape.fill(active ? StudioPalette.paper : StudioPalette.raised)
+                        .overlay(shape.fill(StudioPalette.text.opacity(hovering && enabled ? 0.06 : 0)))
+                        .overlay(shape.strokeBorder(.black.opacity(active ? 0.12 : 0.04), lineWidth: 0.7))
+                }.contentShape(shape)
+                .scaleEffect(configuration.isPressed && !reduceMotion ? 0.965 : 1)
+                .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.85 : 1)
+                .onHover { hovering = $0 }
+                .animation(reduceMotion ? nil : StudioPalette.touch, value: hovering)
+                .animation(reduceMotion ? nil : StudioPalette.touch, value: configuration.isPressed)
+        } else { original(configuration) }
+    }
+
+    private func original(_ configuration: Configuration) -> some View {
         configuration.label
             .font(BloomTypography.font(12, role: .label))
             .foregroundStyle(enabled ? ((primary || ai) ? Color.white : BloomTheme.text) : (colorScheme == .light && (primary || ai) ? Color.white.opacity(0.5) : BloomTheme.muted.opacity(0.6)))
@@ -167,6 +213,7 @@ struct BloomActionLabel: View {
 
 /// A shared desktop hit area; the compact notch navigation keeps its own metrics.
 struct BloomIconButton: View {
+    @Environment(\.isStudio) private var studio
     let title: String
     let symbol: String
     var destructive = false
@@ -187,9 +234,9 @@ struct BloomIconButton: View {
                 .accessibilityHidden(true)
         }
         .buttonStyle(BloomIconPressStyle())
-        .foregroundStyle(!enabled ? BloomTheme.muted.opacity(0.45) : destructive && hovering ? BloomTheme.danger : active ? BloomTheme.blue : hovering ? BloomTheme.text : BloomTheme.muted)
+        .foregroundStyle(!enabled ? BloomTheme.muted.opacity(0.45) : destructive && hovering ? BloomTheme.danger : active ? (studio ? StudioPalette.signal : BloomTheme.blue) : hovering ? BloomTheme.text : (studio ? StudioPalette.secondary : BloomTheme.muted))
         .background(RoundedRectangle(cornerRadius: BloomTheme.controlRadius, style: .continuous)
-            .fill(hovering && enabled ? BloomTheme.selected : raised ? BloomTheme.raised : .clear))
+            .fill(hovering && enabled ? (studio ? StudioPalette.selection : BloomTheme.selected) : raised ? (studio ? StudioPalette.raised : BloomTheme.raised) : .clear))
         .onHover { hovering = $0 }
         .animation(reduceMotion ? nil : BloomTheme.controlAnimation, value: hovering)
         .help(helpText ?? title)

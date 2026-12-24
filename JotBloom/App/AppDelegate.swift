@@ -3,6 +3,46 @@ import Carbon.HIToolbox
 import JotBloomCore
 import OSLog
 
+/// Local builds are isolated even if copied, renamed or launched outside Xcode.
+enum BloomInstall {
+    static var isPreview: Bool {
+#if DEBUG || JOTBLOOM_PREVIEW || JOTBLOOM_POLISH
+        return true
+#else
+        return Bundle.main.bundleIdentifier != DataDirectoryResolver.bundleIdentifier
+#endif
+    }
+    static var workspace: PreviewWorkspace {
+#if JOTBLOOM_POLISH
+        return .polish
+#elseif DEBUG
+        return .development
+#else
+        return .evaluation
+#endif
+    }
+    static var previewShortcut: Shortcut {
+        if workspace == .polish {
+            return Shortcut(keyCode: UInt32(kVK_ANSI_M),
+                            modifiers: UInt32(controlKey | optionKey | shiftKey), label: "⌃⌥⇧M")
+        }
+        return Shortcut(keyCode: UInt32(kVK_ANSI_M), modifiers: UInt32(controlKey | optionKey), label: "⌃⌥M")
+    }
+    static var defaults: UserDefaults {
+        // The normal preview and debug apps already own this defaults
+        // domain. Foundation rejects a suite named after the current app.
+        guard isPreview, Bundle.main.bundleIdentifier != workspace.rawValue else {
+            return .standard
+        }
+        // A development host may have a different identifier. Never use
+        // that host's defaults (it could be a build with the release ID).
+        guard let scoped = UserDefaults(suiteName: workspace.rawValue) else {
+            preconditionFailure("Cannot create isolated preview settings")
+        }
+        return scoped
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let logger = Logger(subsystem: "com.jotbloom.mengsheng", category: "lifecycle")
@@ -40,11 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let defaults = UserDefaults(suiteName: AssistantDevelopmentLauncher.suite)!
             settingsSuite = AssistantDevelopmentLauncher.suite
             if defaults.dictionary(forKey: "jotbloom.settings.v1") == nil {
-                let productionDefaults = Bundle.main.bundleIdentifier == "com.jotbloom.mengsheng" ? UserDefaults.standard : UserDefaults(suiteName: "com.jotbloom.mengsheng")!
-                let existing = AppSettingsStore(defaults: productionDefaults).load()
-                var value = AppSettings(); value.main = existing.main; value.auxiliary = existing.auxiliary
-                value.auxiliaryUsesMain = existing.auxiliaryUsesMain
-                value.monitoringEnabled = false; value.onboardingSeen = true
+                var value = AppSettings()
+                value.shortcut = BloomInstall.previewShortcut
+                value.monitoringEnabled = false
+                value.onboardingSeen = true
                 AppSettingsStore(defaults: defaults).save(value)
             }
             return defaults
@@ -55,17 +94,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return UserDefaults(suiteName: suite)!
         }
 #endif
-        return .standard
+        let defaults = BloomInstall.defaults
+        if BloomInstall.isPreview, defaults.dictionary(forKey: "jotbloom.settings.v1") == nil {
+            var value = AppSettings()
+            value.monitoringEnabled = false
+            value.shortcut = BloomInstall.previewShortcut
+            AppSettingsStore(defaults: defaults).save(value)
+        }
+        return defaults
     }()
     private var settingsAreIsolated: Bool { _ = settingsDefaults; return settingsSuite != nil }
     private var locationStore: DataLocationStore {
         get throws {
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
-            if AssistantDevelopmentLauncher.enabled { return DataLocationStore(controlDirectory: AssistantDevelopmentLauncher.directory) }
+            if AssistantDevelopmentLauncher.enabled { return DataLocationStore(controlDirectory: try PreviewWorkspace.assistant.directory()) }
             if let path = ProcessInfo.processInfo.environment["JOTBLOOM_DEBUG_DATA_DIRECTORY"], !path.isEmpty {
                 return DataLocationStore(controlDirectory: try DataDirectoryResolver.validatedDebugDirectory(path: path))
             }
 #endif
+            if BloomInstall.isPreview {
+                return DataLocationStore(controlDirectory: try BloomInstall.workspace.directory())
+            }
             return DataLocationStore(controlDirectory: try DataDirectoryResolver.productionDirectory())
         }
     }
@@ -82,6 +131,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if JOTBLOOM_PREVIEW || JOTBLOOM_POLISH
+        // An incorrectly packaged copy must stop before resolving defaults,
+        // opening the store, or registering any shortcuts.
+        guard Bundle.main.bundleIdentifier == BloomInstall.workspace.rawValue,
+              [.evaluation, .polish].contains(BloomInstall.workspace) else {
+            let alert = NSAlert()
+            alert.messageText = "体验版标识不一致"
+            alert.informativeText = "已停止启动，未打开任何资料。请重新构建独立体验版。"
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
+#endif
+#if JOTBLOOM_POLISH
+        Task {
+            do {
+                let fresh = try await BloomInstall.workspace.installExamplesIfNew()
+                startApplication(freshExamples: fresh)
+            } catch {
+                presentStartupStorageError(error)
+            }
+        }
+#else
+        startApplication(freshExamples: false)
+#endif
+    }
+
+    private func startApplication(freshExamples: Bool) {
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         if ProcessInfo.processInfo.environment["JOTBLOOM_ASSISTANT_M4_LAYOUT"] == "1" {
             NSApp.setActivationPolicy(.accessory)
@@ -146,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appSettings = AppSettingsStore(defaults: settingsDefaults).load()
         do {
-            if !settingsAreIsolated,
+            if !BloomInstall.isPreview, !settingsAreIsolated,
                try InitialDataDirectorySetup().needsSelection(location: locationStore, previouslyUsed: appSettings.onboardingSeen),
                !chooseInitialDataDirectory() { return }
         } catch {
@@ -169,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
             dataDirectory = try resolveDataDirectory()
 #else
-            dataDirectory = try locationStore.activeDirectory()
+            dataDirectory = try BloomInstall.isPreview ? BloomInstall.workspace.directory() : locationStore.activeDirectory()
 #endif
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
             if isStageThreeSmoke {
@@ -185,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 stageTwoSmokeResult = result
             } else {
                 let isSmoke = isStageOneSmoke || isStageThreeSmoke || isStageFourSmoke || isStageFiveSmoke
-                store = try JotBloomStore(dataDirectoryURL: dataDirectory, requireExisting: isSmoke ? false : try locationStore.record() != nil)
+                store = try JotBloomStore(dataDirectoryURL: dataDirectory, requireExisting: isSmoke || BloomInstall.isPreview ? false : try locationStore.record() != nil)
             }
             if isStageFourSmoke {
                 stageFourSmokeBootstrap = try prepareStageFourSmokeBootstrap(
@@ -200,7 +277,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             }
 #else
-            store = try JotBloomStore(dataDirectoryURL: dataDirectory, requireExisting: try locationStore.record() != nil)
+            store = try JotBloomStore(dataDirectoryURL: dataDirectory,
+                requireExisting: BloomInstall.isPreview ? false : try locationStore.record() != nil)
 #endif
         } catch {
             logPersistenceFailure(
@@ -299,18 +377,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel: clipboardViewModel
         )
 
-        let credentialStorage: any CredentialStoring
-#if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
-        if AssistantDevelopmentLauncher.enabled { credentialStorage = AssistantDevelopmentCredentials() }
-        else { credentialStorage = settingsAreIsolated ? MemoryCredentialStore() : KeychainCredentialStore() }
-#else
-        credentialStorage = KeychainCredentialStore()
-#endif
+        let credentialStorage: any CredentialStoring = BloomInstall.isPreview || settingsAreIsolated
+            ? MemoryCredentialStore() : KeychainCredentialStore()
         let credentials: any CredentialStoring = CoordinatedCredentialStore(base: credentialStorage)
         let settingsModel = SettingsViewModel(
             persistence: AppSettingsStore(defaults: settingsDefaults),
             credentials: credentials,
-            login: settingsAreIsolated ? IsolatedLoginItemService() : LoginItemService(),
+            login: settingsAreIsolated || BloomInstall.isPreview ? IsolatedLoginItemService() : LoginItemService(),
             dataDirectory: dataDirectory
         )
         let promptModel = PromptLibraryViewModel(store: store, writer: pasteboardClient)
@@ -319,6 +392,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }, defaultSystemPrompt: { [weak settingsModel] in settingsModel?.value.chatSystemPrompt ?? ChatContext.system })
         self.chatViewModel = chatModel
         let assistant = AssistantAssembly(store: store, chat: chatModel, defaults: settingsDefaults)
+        for engine in AssistantSearchEngine.allCases {
+            if BloomInstall.isPreview || settingsAreIsolated {
+                assistant.coordinator.searchCredentials[engine] = MemoryCredentialStore()
+            } else {
+                let keychain = KeychainCredentialStore(service: DataDirectoryResolver.bundleIdentifier + ".search." + engine.rawValue)
+                assistant.coordinator.searchCredentials[engine] = CoordinatedCredentialStore(base: keychain)
+            }
+        }
         assistant.configureLanguage(credentials: credentials, settings: { [weak settingsModel] in settingsModel?.value ?? AppSettings() })
         self.assistantAssembly = assistant
         Task { await chatModel.start() }
@@ -428,14 +509,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let chatModel, panelController?.showChat() == true else { throw ChatError.busy }
             try await chatModel.sendFromInspiration(text)
         }
-        panelController.onChatCopy = { [weak pasteboardClient, weak pasteboardMonitor, weak chatModel] text in
-            do {
-                guard let count = try pasteboardClient?.writeText(text) else { throw ClipboardWriteError.writeFailed }
-                pasteboardMonitor?.advanceBaseline(to: count)
-                chatModel?.feedback = "已复制完整回答，面板保留。"
-                return true
-            } catch { chatModel?.feedback = "复制未成功，请重试。"; return false }
-        }
         let applicationProvider = WorkspaceFrontmostApplicationProvider()
         let coordinator = PanelVisibilityCoordinator(
             panel: panelController,
@@ -443,6 +516,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ownBundleIdentifier: Bundle.main.bundleIdentifier ?? "com.jotbloom.mengsheng"
         )
 
+        panelController.onRequestResume = { [weak coordinator] in coordinator?.show() }
         panelController.onRequestHide = { [weak coordinator] in
             coordinator?.hide()
         }
@@ -450,7 +524,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator?.hide()
         }
         promptModel.onRequestCollapse = { [weak coordinator] in coordinator?.hide() }
-        promptModel.onPasteboardWritten = { [weak pasteboardMonitor] count in pasteboardMonitor?.advanceBaseline(to: count) }
         #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         let restoreFocusAfterSearchCopy = !isStageFiveSmoke
         #endif
@@ -474,6 +547,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 clipboardCaptureCoordinator?.enqueue(snapshot)
             }
         )
+        let keepOpen = { [weak panelController] in panelController?.retainsCopies == true }
+        clipboardViewModel.keepOpenAfterCopy = keepOpen
+        globalSearchViewModel.keepOpenAfterCopy = keepOpen
+        promptModel.keepOpenAfterCopy = keepOpen
+        promptModel.onPasteboardWritten = { [weak pasteboardMonitor] count in pasteboardMonitor?.advanceBaseline(to: count) }
+        panelController.onCopyNote = { [weak pasteboardClient, weak pasteboardMonitor] text in
+            guard let count = try? pasteboardClient?.writeText(text) else { return false }
+            pasteboardMonitor?.advanceBaseline(to: count)
+            return true
+        }
+        panelController.onChatCopy = { [weak pasteboardClient, weak pasteboardMonitor, weak chatModel] text in
+            do {
+                guard let count = try pasteboardClient?.writeText(text) else { throw ClipboardWriteError.writeFailed }
+                pasteboardMonitor?.advanceBaseline(to: count)
+                chatModel?.feedback = "已复制完整回答，面板保留。"
+                return true
+            } catch { chatModel?.feedback = "复制未成功，请重试。"; return false }
+        }
         clipboardViewModel.onPasteboardWritten = { [weak pasteboardMonitor] changeCount in
             pasteboardMonitor?.advanceBaseline(to: changeCount)
         }
@@ -485,13 +576,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard settingsModel?.blocksPanelInteraction != true else { return }
             coordinator?.toggle()
         }
+        hotZoneController.reservesSystemIsland = { [weak panelController] in
+            panelController?.interfacePreferences.reservesSystemIsland == true
+        }
         hotZoneController.fileShelf = fileShelfDrag
         hotZoneController.assistantDrop = assistant.drop
+        panelController.pasteTextOnDemand = { [weak pasteboardClient] in
+            pasteboardClient?.string(forType: NSPasteboard.PasteboardType.string.rawValue, itemAt: 0)
+        }
+        hotZoneController.studioDrop = panelController.studioDrop
+        panelController.studioDrop.show = { [weak coordinator, weak settingsModel] in
+            if settingsModel?.blocksPanelInteraction == false { coordinator?.show() }
+        }
+        panelController.studioDrop.offerHandoff = { [weak assistant] in
+            assistant?.menuDrop.allowed() == true && assistant?.menuDrop.receive != nil
+        }
+        panelController.studioDrop.handoff = { [weak assistant] text, files in
+            assistant?.menuDrop.receive?(text, files.map(AssistantAttachment.file), UUID().uuidString)
+        }
+        panelController.studioDrop.onOccupancy = { [weak assistant] occupied in
+            assistant?.island.gate.reservedForCapture = occupied
+        }
+        panelController.studioDrop.endHover = { [weak hotZoneController] in
+            hotZoneController?.refresh()
+        }
+        panelController.studioDrop.permitted = { [weak fileShelfDrag, weak fileShelfModel] kind in
+            guard let fileShelfDrag, fileShelfDrag.allowed(), !fileShelfDrag.active,
+                  fileShelfDrag.internalIDs.isEmpty, fileShelfModel?.confirmingClear != true, canSaveExternal() else { return false }
+            switch kind {
+            case .files: return fileShelfDrag.canReceive
+            case .text, .draft: return ApplicationExtensionHost.shared.module?.allowsPanelCapture != false
+            }
+        }
+        panelController.studioDrop.save = { [weak externalWriter] text in
+            guard let externalWriter else { throw AssistantError.unavailable }
+            return try await externalWriter.save(text)
+        }
+        panelController.studioDrop.collect = { [weak fileShelfModel] urls in
+            await fileShelfModel?.add(urls) == true
+        }
         fileShelfDrag.additionalDropFrame = { [weak assistant] in assistant?.drop.destinationFrame ?? .zero }
         assistant.drop.onFinish = { [weak hotZoneController] in hotZoneController?.refresh() }
         assistant.drop.reducesMotion = { [weak panelController] in panelController?.reducesShelfMotion ?? true }
+        assistant.island.preferences = { [weak panelController] in panelController?.interfacePreferences ?? PanelPreferences() }
         assistant.island.appReducesMotion = { [weak panelController] in panelController?.reducesShelfMotion ?? true }
-        assistant.panelVisible = { [weak coordinator] in coordinator?.isVisible == true }
+        assistant.island.parkedFrame = { [weak panelController] in panelController?.parkedFrame }
+        // The strip protects its own screen area, but the user is back in a
+        // different app. Continue delivering reminders without taking focus.
+        assistant.panelVisible = { [weak coordinator, weak panelController] in
+            coordinator?.isVisible == true && panelController?.isParked != true
+        }
+        panelController.onStripChange = { [weak assistant, weak pasteboardMonitor] in
+            assistant?.refreshPresentation()
+            pasteboardMonitor?.setPanelVisible(assistant?.panelVisible() == true)
+        }
         assistant.canInteract = { [weak self, weak settingsModel] in
             self?.terminationRetryScheduled != true && settingsModel?.blocksPanelInteraction != true
         }
@@ -553,7 +691,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onQuit: { NSApp.terminate(nil) }
         )
+        menuBarController.onLauncher = { [weak coordinator, weak settingsModel, weak panelController] in
+            guard settingsModel?.blocksPanelInteraction != true else { return }
+            coordinator?.show()
+            panelController?.openLauncher()
+        }
         menuBarController.assistantDrop = assistant.menuDrop
+        menuBarController.dropView.studioDrop = panelController.studioDrop
+        let updateSurface = { [weak panelController, weak assistant, weak menuBarController, weak fileShelfDrag] in
+            guard let panelController else { return }
+            let studio = panelController.interfacePreferences.edition == .modern
+            menuBarController?.setStudio(studio)
+            fileShelfDrag?.notchFeedback.feedback.stage.studio = studio
+            assistant?.drop.panel.bubbleAppearance.studio = studio
+        }
+        updateSurface()
+        panelController.onLayoutChange = { [weak hotZoneController, weak assistant] in
+            updateSurface()
+            hotZoneController?.refresh()
+            assistant?.island.refreshAppearance()
+            ApplicationExtensionHost.shared.module?.screenLayoutDidChange()
+        }
         assistant.menuDrop.storeText = { [weak externalWriter] text in
             guard let externalWriter else { throw AssistantError.unavailable }
             try await externalWriter.save(text)
@@ -643,7 +801,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 panelController?.openSettings()
             },
             canSaveInspiration: canSaveExternal,
-            saveInspiration: { text in try await externalWriter.save(text) }
+            saveInspiration: { text in _ = try await externalWriter.save(text) },
+            notifyCodexCompletion: { [weak assistant] source in
+                let canReturn = source == .desktop && NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").count == 1
+                assistant?.island.receive(.codex(source, canReturn: canReturn))
+            },
+            clearCodexCompletions: { [weak assistant] sources in
+                guard let island = assistant?.island else { return }
+                let ids = island.queue.codexIDs(for: sources)
+                if !ids.isEmpty { island.resolve(ids) }
+            },
+            menuVisible: { [weak menuBarController] in menuBarController?.isVisible == true },
+            showMenuCompanion: { [weak menuBarController] image in menuBarController?.setCompanion(image) }
         ))
 
         assistant.start()
@@ -666,11 +835,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 || (try? store.listClipboardItemsSynchronously().isEmpty) == false
                 || (try? store.loadDraftSynchronously(kind: .inspiration)?.content.isEmpty) == false
             if hasData { settingsModel.markExistingUser() }
-            else {
+            else if panelController.usesStudio {
+                // There is no first-run modal. The empty recent shelf teaches the
+                // two primary gestures while the insertion point is already live.
+                settingsModel.markExistingUser()
+                coordinator.show()
+            } else {
                 settingsModel.reopenOnboarding()
                 coordinator.show(); panelController.openSettings()
             }
         }
+        if freshExamples { coordinator.show() }
         logger.info("JotBloom stage-five global search slice started")
 
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
@@ -825,6 +1000,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if inspirationViewModel.hasPendingSave
             || assistantAssembly?.hasPendingWrites == true
             || fileShelfViewModel?.busy == true
+            || panelController?.studioDrop.pending == true
             || externalInspirationWriter?.hasPendingSave == true
             || !clipboardTerminationPrepared
             || !inspirationLibraryTerminationPrepared {
@@ -849,6 +1025,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         pasteboardMonitor?.start()
                         return
                     }
+                    await panelController?.studioDrop.drain()
                     await fileShelfViewModel?.waitForPendingOperations()
                     await inspirationViewModel.waitForPendingSave()
                     await externalInspirationWriter?.drain()
@@ -996,6 +1173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         clipboardViewModel?.onClearHistory = model.onClear
         model.onMigrate = { [weak self] parent, progress in
+            guard !BloomInstall.isPreview else { throw SettingsError.unavailableDirectory }
             guard let self, let store, let input = inspirationViewModel, let library = inspirationLibraryViewModel else { throw SettingsError.maintenance }
             capturePermission.setAllowed(false); pasteboardMonitor?.setMaintenancePaused(true)
             await assistantAssembly?.pauseAndDrain()
@@ -1482,11 +1660,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func resolveDataDirectory() throws -> URL {
         if AssistantDevelopmentLauncher.enabled {
-            let location = try locationStore
-            if try location.record() == nil {
-                try FileManager.default.createDirectory(at: location.controlDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            }
-            return try location.activeDirectory()
+            return try PreviewWorkspace.assistant.directory()
         }
         if isStageOneSmoke
             || isStageTwoSmoke
@@ -1503,10 +1677,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let debugPath = ProcessInfo.processInfo
             .environment["JOTBLOOM_DEBUG_DATA_DIRECTORY"],
            !debugPath.isEmpty {
-            return try DataLocationStore(controlDirectory: DataDirectoryResolver.validatedDebugDirectory(path: debugPath)).activeDirectory()
+            return try DataDirectoryResolver.validatedDebugDirectory(path: debugPath)
         }
 
-        return try locationStore.activeDirectory()
+        return try BloomInstall.isPreview ? BloomInstall.workspace.directory() : locationStore.activeDirectory()
     }
 
     private func removeEphemeralDataDirectoryIfNeeded() {
@@ -1570,6 +1744,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentStartupStorageError(_ error: Error) {
         let alert = NSAlert()
         alert.alertStyle = .critical
+        if BloomInstall.isPreview {
+            alert.messageText = "无法打开萌生体验版的独立数据"
+            alert.informativeText = "已停止启动。请保留体验目录中的文件，体验版不会改用正式版数据。\n" + error.localizedDescription
+            alert.addButton(withTitle: "退出体验版")
+            alert.runModal()
+            NSApp.terminate(nil)
+            return
+        }
         alert.messageText = "萌生无法打开本地数据"
         if case let PersistenceError.dataDirectoryUnavailable(path) = error {
             alert.informativeText = "请检查磁盘空间或目录权限后重新打开。\n\(path)"

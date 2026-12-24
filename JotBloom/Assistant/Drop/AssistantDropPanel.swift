@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 final class AssistantDropAppearance: ObservableObject {
+    @Published var studio = false
     @Published var visible = false
     @Published var hovering = false
     var reduced = false
@@ -12,11 +13,15 @@ private struct AssistantDropBubble: View {
     @ObservedObject var model: AssistantDropAppearance
     var body: some View {
         HStack(spacing: 8) {
-            BloomSymbol("checklist", size: 15)
+            if model.studio { StudioGlyph("sparkles", 15).foregroundStyle(model.hovering ? StudioPalette.ink : StudioPalette.signal) }
+            else { BloomSymbol("checklist", size: 15) }
             Text("交给助手").font(BloomTypography.font(12, role: .label))
-        }.foregroundStyle(.white).frame(width: 148, height: 36)
-            .background(.black, in: Capsule())
-            .overlay(Capsule().fill(.white.opacity(model.hovering ? 0.12 : 0)).allowsHitTesting(false))
+        }
+            .foregroundStyle(model.studio && model.hovering ? StudioPalette.ink : Color.white)
+            .frame(width: 148, height: 36)
+            .background(model.studio && model.hovering ? StudioPalette.paper : Color.black, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(model.studio ? 0.19 : 0), lineWidth: 0.75).allowsHitTesting(false))
+            .overlay(Capsule().fill(.white.opacity(!model.studio && model.hovering ? 0.12 : 0)).allowsHitTesting(false))
             .scaleEffect(model.visible ? (model.hovering && !model.reduced ? 1.08 : 1) : (model.reduced ? 1 : 0.45))
             .offset(y: model.visible || model.reduced ? 0 : -20)
             .opacity(model.visible ? 1 : 0)
@@ -45,9 +50,8 @@ final class AssistantDropPanel: NSPanel {
     override var canBecomeMain: Bool { false }
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
     func locate(notch: CGRect) {
-        // The existing visible hint extends 16 pt below a 32 pt notch.
-        // Keep an 8 pt visual gap, with 12 pt of destination padding.
-        setFrame(CGRect(x: notch.midX - 86, y: notch.minY - 16 * notch.height / 32 - 8 - 48,
+        let clearance: CGFloat = bubbleAppearance.studio ? 41 : 16 * notch.height / 32
+        setFrame(CGRect(x: notch.midX - 86, y: notch.minY - clearance - 8 - 48,
                         width: 172, height: 60), display: true)
     }
 }

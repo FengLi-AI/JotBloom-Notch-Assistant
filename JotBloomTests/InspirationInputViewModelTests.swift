@@ -3,6 +3,31 @@ import XCTest
 
 @MainActor
 final class InspirationInputViewModelTests: XCTestCase {
+    func testToolbarFollowsContentThroughClearUndoAndExternalAppend() async {
+        let subject = InspirationInputViewModel(store: InspirationStoreSpy())
+        subject.start()
+        _ = await waitUntil { subject.isReady }
+        for value in ["", "   \r\n\t", "\u{3000}\u{a0}", "\u{200b}", "\n🌊", "e\u{301}👨‍👩‍👧‍👦"] {
+            subject.text = value
+            XCTAssertEqual(subject.canSave, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            XCTAssertEqual(subject.hasContent, InspirationTextParser.parse(value) != nil)
+            XCTAssertEqual(subject.characterCount, value.count)
+        }
+        XCTAssertEqual(subject.characterCount, 2)
+        subject.clearInput()
+        XCTAssertFalse(subject.hasContent)
+        XCTAssertEqual(subject.characterCount, 0)
+        subject.undoClear()
+        XCTAssertTrue(subject.canSave)
+        XCTAssertEqual(subject.characterCount, 2)
+        XCTAssertTrue(subject.appendDroppedText("海浪声"))
+        XCTAssertEqual(subject.characterCount, 6)
+        subject.save()
+        await subject.waitForPendingSave()
+        XCTAssertFalse(subject.hasContent)
+        XCTAssertEqual(subject.characterCount, 0)
+    }
+
     func testStartLoadsDraftAndRecentInspirationsOnlyOnce() async {
         let inspiration = makeInspiration(id: 7, title: "已有灵感")
         let store = InspirationStoreSpy(
@@ -22,10 +47,69 @@ final class InspirationInputViewModelTests: XCTestCase {
 
         XCTAssertTrue(becameReady)
         XCTAssertEqual(subject.text, "未完成草稿")
+        XCTAssertTrue(subject.canSave)
+        XCTAssertEqual(subject.characterCount, 5)
         XCTAssertEqual(subject.recentInspirations, [inspiration])
         XCTAssertEqual(store.loadDraftCallCount, 1)
         XCTAssertEqual(store.listRecentCallCount, 1)
         XCTAssertEqual(store.persistedDrafts.count, 0)
+    }
+
+    func testExternalAppendCommitsExistingTextAndDoesNotCreateAnInspiration() async throws {
+        let store = InspirationStoreSpy()
+        let subject = InspirationInputViewModel(store: store, debounceNanoseconds: 15_000_000)
+        XCTAssertFalse(subject.appendDroppedText("尚未就绪"))
+        subject.start()
+        _ = await waitUntil { subject.isReady }
+        subject.text = "写了一半的🌱"
+        XCTAssertTrue(subject.appendDroppedText("另一段\r\n"))
+        XCTAssertTrue(subject.appendDroppedText("再写一行"))
+        XCTAssertFalse(subject.appendDroppedText("\t  "))
+        XCTAssertEqual(subject.text, "写了一半的🌱\n另一段\r\n再写一行")
+        try await Task.sleep(nanoseconds: 45_000_000)
+        XCTAssertEqual(store.persistedDrafts.count, 2)
+        XCTAssertEqual(store.persistedDrafts.last?.content, subject.text)
+        XCTAssertEqual(store.saveCallCount, 0)
+    }
+
+    func testExternalAppendFailureProtectsTheExistingEditorAndClearUndo() async {
+        let store = InspirationStoreSpy()
+        let subject = InspirationInputViewModel(store: store)
+        subject.start()
+        _ = await waitUntil { subject.isReady }
+        subject.text = "保留"
+        subject.clearInput()
+        store.persistError = InspirationStoreSpy.TestError.forcedFailure
+        XCTAssertFalse(subject.appendDroppedText("新内容"))
+        XCTAssertTrue(subject.text.isEmpty)
+        subject.undoClear()
+        XCTAssertEqual(subject.text, "保留")
+        XCTAssertFalse(subject.appendDroppedText("绝不能提交"))
+        XCTAssertEqual(subject.text, "保留")
+        store.persistError = nil
+        subject.save()
+        XCTAssertFalse(subject.appendDroppedText("并发保存"))
+        await subject.waitForPendingSave()
+    }
+
+    func testReceiptExpiryKeepsUndoAndCannotHideAnError() async {
+        let subject = InspirationInputViewModel(store: InspirationStoreSpy())
+        subject.start()
+        _ = await waitUntil { subject.isReady }
+        subject.text = "恢复这段文字"
+        subject.clearInput()
+        XCTAssertEqual(subject.feedback?.kind, .success)
+        subject.expireSuccess(after: 1_000_000)
+        let expired = await waitUntil { subject.feedback == nil }
+        XCTAssertTrue(expired)
+        XCTAssertTrue(subject.canUndoClear)
+        subject.undoClear()
+        XCTAssertEqual(subject.text, "恢复这段文字")
+        subject.expireSuccess(after: 1_000_000)
+        subject.showAIStatus("发送失败")
+        subject.expireSuccess(after: 1_000_000)
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(subject.feedback, .init(kind: .error, message: "发送失败"))
     }
 
     func testDebouncePersistsOnlyLatestText() async {
@@ -86,7 +170,8 @@ final class InspirationInputViewModelTests: XCTestCase {
         XCTAssertEqual(store.savedValues.first?.timestampUTCms, 101)
         XCTAssertEqual(subject.text, "")
         XCTAssertEqual(subject.recentInspirations.first?.title, "标题")
-        XCTAssertEqual(subject.feedback, .init(kind: .success, message: "已保存"))
+        XCTAssertNotNil(subject.feedback?.savedID)
+        XCTAssertEqual(subject.feedback, .init(kind: .success, message: "已保存", savedID: subject.recentInspirations.first?.id))
         XCTAssertFalse(subject.canSave)
 
         try? await Task.sleep(nanoseconds: 50_000_000)

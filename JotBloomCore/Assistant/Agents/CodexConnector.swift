@@ -8,14 +8,28 @@ public actor CodexConnector: AgentConnector {
     public static func candidates(custom: String?) -> [String] {
         [custom, "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/codex").path].compactMap { $0 }.filter { !$0.isEmpty }
     }
-    public static func discover(custom: String? = nil) async -> AgentAvailability {
-        for path in candidates(custom: custom) where FileManager.default.isExecutableFile(atPath: path) {
+    public static func discover(custom: String? = nil, allowFallback: Bool = true) async -> AgentAvailability {
+        let paths = allowFallback ? candidates(custom: custom) : [custom].compactMap { $0 }
+        for path in paths where FileManager.default.isExecutableFile(atPath: path) {
+            guard !Task.isCancelled else { break }
             let child = Process(), pipe = Pipe()
             child.executableURL = URL(fileURLWithPath: path); child.arguments = ["--version"]
             child.standardOutput = pipe; child.standardError = FileHandle.nullDevice
             do { try child.run() } catch { continue }
-            for _ in 0..<30 { if !child.isRunning { break }; try? await Task.sleep(nanoseconds: 100_000_000) }
-            if child.isRunning { child.terminate(); if child.isRunning { kill(child.processIdentifier, SIGKILL) }; continue }
+            // A user-selected executable can be a launcher with a cold start.
+            // Bound discovery and stop polling as soon as the settings task ends.
+            let timeout: TimeInterval = path == custom ? 8 : 3
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            while child.isRunning && !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            if child.isRunning {
+                child.terminate()
+                if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+                if Task.isCancelled { break }
+                continue
+            }
+            if Task.isCancelled { break }
             let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile().prefix(1024), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard child.terminationStatus == 0, text.hasPrefix("codex-cli ") else { continue }
             return .init(ready: false, message: "已找到 Codex，正在检查连接", path: path, version: text)

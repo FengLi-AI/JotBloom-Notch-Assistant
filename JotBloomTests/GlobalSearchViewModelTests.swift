@@ -245,6 +245,21 @@ final class GlobalSearchViewModelTests: XCTestCase {
         XCTAssertNil(context.viewModel.feedback)
     }
 
+    func testPinnedSearchShowsReceiptInsteadOfCollapsingOnClick() async throws {
+        let store = FakeGlobalSearchStore()
+        let item = result(.clipboard, id: 7)
+        store.snapshots["copy"] = snapshot(clipboard: [item])
+        store.clipboardTexts[7] = "copy"
+        let context = makeContext(store: store, debounceNanoseconds: 0)
+        context.viewModel.keepOpenAfterCopy = { true }
+        context.viewModel.onRequestCollapse = { XCTFail("Pinned workspace dismissed") }
+        context.viewModel.query = "copy"
+        try await waitUntil { context.viewModel.phase == .results }
+        context.viewModel.activateSelected()
+        try await waitUntil { context.viewModel.copiedResultID == item.id }
+        XCTAssertEqual(context.writer.text, "copy")
+    }
+
     func testCommandCopyKeepsPanelOpenAndExpiresFeedback() async throws {
         let store = FakeGlobalSearchStore()
         let item = result(.clipboard, id: 8)

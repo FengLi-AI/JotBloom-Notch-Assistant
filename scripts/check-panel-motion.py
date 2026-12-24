@@ -10,7 +10,11 @@ import tempfile
 
 root = Path(__file__).resolve().parent.parent
 source = (root / "JotBloom/Platform/PanelController.swift").read_text()
-motion = source.split("@MainActor\nprivate final class PanelSurfaceMotion", 1)[1].split("private final class JotBloomPanel", 1)[0]
+geometry = (root / "JotBloomCore/PanelLayout.swift").read_text()
+springs = (root / "JotBloomCore/PanelSpring.swift").read_text()
+contour = geometry[geometry.index("public enum PanelContour {"):]
+clock = source.split("@MainActor\nfinal class PanelFrameClock", 1)[1].split("@MainActor\nfinal class PanelController", 1)[0]
+motion = source.split("@MainActor\nfinal class PanelCameraHandoff", 1)[1].split("private final class JotBloomPanel", 1)[0]
 outline = source.split("private enum PanelOutline", 1)[1].split("private final class PanelEdgeView", 1)[0]
 probe = r'''
 @main struct Probe {
@@ -71,6 +75,138 @@ probe = r'''
             throughout = throughout && motion.debugSurfaceAndMaskAgree
         }
         check("reverse_settles_with_matching_mask", throughout && !motion.isAnimating)
+        let styles: [(PanelOutline.Style, CGSize, CGSize)] = [
+            (.attached, .init(width: 178, height: 32), .init(width: 590, height: 176)),
+            (.island, .init(width: 110, height: 12), .init(width: 610, height: 196)),
+            (.floating, .init(width: 120, height: 32), .init(width: 590, height: 180))
+        ]
+        for (style, origin, target) in styles {
+            motion.finish()
+            motion.style = style
+            motion.collapsedSize = origin
+            motion.layout(on: mask, size: target)
+            motion.prepare(from: nil)
+            motion.animate(opening: true, to: target)
+            var correct = motion.debugRenderedSize == origin
+            for _ in 0..<14 {
+                spin(0.005)
+                correct = correct && motion.debugTextHasOriginalScale && motion.debugSurfaceAndMaskAgree
+                    && motion.debugAnchorIsTopCenter
+            }
+            let current = motion.snapshot()
+            motion.prepare(from: current)
+            let reversed = motion.snapshot()
+            correct = correct && reversed.velocity == current.velocity && reversed.size == current.size
+            motion.animate(opening: false, to: target)
+            spin(0.035)
+            let retracting = motion.snapshot()
+            motion.prepare(from: retracting)
+            motion.animate(opening: true, to: target)
+            for _ in 0..<210 {
+                spin(0.005)
+                correct = correct && motion.debugTextHasOriginalScale && motion.debugSurfaceAndMaskAgree
+            }
+            check("studio_\(style)_native_text_anchor_mask_reversal", correct && !motion.isAnimating)
+        }
+        // A light hover must keep the same shell and icon contrast when the
+        // panel takes over, including on a quick reversal.
+        motion.style = .attached
+        motion.collapsedSize = CGSize(width: 185, height: 32)
+        let paper = CGColor(srgbRed: 0.98, green: 0.985, blue: 1, alpha: 1)
+        motion.configure(surface: surface, contents: [content], edge: nil, color: paper)
+        motion.layout(on: mask, size: size)
+        for (name, seed) in [("click", CGSize(width: 281, height: 37)),
+                             ("pull", CGSize(width: 409, height: 107))] {
+            let hover = CALayer(), mark = CALayer()
+            mark.contentsScale = 2
+            let wings = PanelCameraHandoff(mark: mark)
+            let rect = CGRect(x: (size.width - seed.width) / 2, y: size.height - seed.height,
+                              width: seed.width, height: seed.height)
+            wings.preview(on: hover, rect: rect, cameraWidth: motion.collapsedSize.width, light: true)
+            let left = mark.position, right = wings.arrow.position
+            let initial = PanelSurfaceMotion.Snapshot(size: seed, contentOpacity: 0, unfold: 0, handoff: wings)
+            motion.prepare(from: initial)
+            func red() -> CGFloat {
+                guard let host = surface.sublayers?.first as? CAShapeLayer, let color = host.fillColor,
+                      let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB) else { return -1 }
+                return rgb.redComponent
+            }
+            check("camera_\(name)_shares_layers_at_contact",
+                  hover.sublayers?.isEmpty != false && mark.superlayer === surface &&
+                  mark.superlayer === wings.arrow.superlayer &&
+                  left == mark.position && right == wings.arrow.position &&
+                  mark.opacity == 1 && wings.arrow.opacity == 1 && red() > 0.97)
+            var coordinated = true
+            let previous = red()
+            for step in 1...20 {
+                var sample = initial
+                let p = CGFloat(step) / 20
+                sample.size.width += (size.width - seed.width) * p
+                sample.size.height += (size.height - seed.height) * p
+                sample.unfold = p
+                sample.contentOpacity = p * p
+                motion.prepare(from: sample)
+                let brightness = red()
+                coordinated = coordinated && abs(brightness - previous) < 0.001
+                    && mark.position.x < size.width / 2 - motion.collapsedSize.width / 2
+                    && wings.arrow.position.x > size.width / 2 + motion.collapsedSize.width / 2
+                    && motion.debugSurfaceAndMaskAgree && motion.debugTextHasOriginalScale
+            }
+            check("camera_\(name)_paper_and_wings", coordinated && red() > 0.97 && mark.opacity == 0 && content.opacity == 1)
+            // Simulate late frames independent of the display rate. While
+            // the controls overlap, both representations must coincide.
+            var inside = true, aligned = true, revealed = false
+            for gap in stride(from: 50, through: 0, by: -1) {
+                let margin = CGFloat(gap)
+                var sample = initial
+                sample.size = CGSize(width: size.width - 2 * margin, height: size.height - 38)
+                sample.unfold = 1
+                sample.contentOpacity = 0.82
+                motion.prepare(from: sample)
+                inside = inside && mark.position.x >= margin + 26
+                    && wings.arrow.position.x <= size.width - margin - 26
+                    && (margin < 11 || content.opacity == 0)
+                if content.opacity > 0.05 && mark.opacity > 0.05 {
+                    revealed = true
+                    aligned = aligned && mark.zPosition > content.zPosition && wings.arrow.zPosition > content.zPosition
+                        && (content.opacity > 0.88 || (mark.opacity == 1 && wings.arrow.opacity == 1))
+                        && abs(mark.position.x - 36.5) < 0.01
+                        && abs(wings.arrow.position.x - (size.width - 35)) < 0.01
+                        && abs(wings.arrow.position.y - (size.height - wings.headerHeight / 2)) < 0.01
+                        && mark.position.y == wings.arrow.position.y && CATransform3DIsIdentity(content.transform)
+                }
+            }
+            check("camera_\(name)_controls_clear_shoulder", inside)
+            check("camera_\(name)_glyphs_land_once", aligned && revealed)
+            let fringe = surface.sublayers?.first { $0 is CAGradientLayer }
+            motion.finish()
+            check("camera_\(name)_feather_released", fringe != nil && fringe?.superlayer == nil)
+            motion.prepare(from: initial)
+            motion.animate(opening: true, to: size)
+            spin(0.037)
+            let midway = motion.snapshot()
+            motion.prepare(from: midway)
+            let point = mark.position, brightness = red()
+            motion.animate(opening: false, to: size)
+            check("camera_\(name)_reverse_without_flash", motion.snapshot().unfoldVelocity.isFinite &&
+                  abs(red() - brightness) < 0.001 && point == mark.position)
+            motion.finish()
+            if name == "click" {
+                motion.prepare(from: .init(size: size))
+                motion.animate(opening: false, to: size, landing: initial)
+                spin(0.255)
+                let landed = motion.snapshot()
+                check("camera_closes_into_hover", abs(landed.size.width - seed.width) < 6 &&
+                      wings.arrow.opacity > 0.97 && mark.opacity > 0.97 && motion.debugSurfaceAndMaskAgree)
+                motion.animate(opening: false, to: size)
+                spin(0.13)
+                check("camera_leaving_during_close_retargets", motion.snapshot().size.width < seed.width - 57 &&
+                      wings.arrow.opacity < 0.2)
+                motion.finish()
+            }
+            check("camera_\(name)_clean_release", mark.superlayer == nil && wings.arrow.superlayer == nil &&
+                  surface.backgroundColor == paper)
+        }
         exit(failures == 0 ? 0 : 1)
     }
 }
@@ -80,8 +216,9 @@ with tempfile.TemporaryDirectory(prefix="jotbloom-motion-check-") as tmp:
     swift = folder / "Probe.swift"
     swift.write_text("import AppKit\nimport QuartzCore\nimport CoreImage\n"
                      "private final class PanelDropShadowView: NSView { var motionActive = false }\n"
-                     "@MainActor\nprivate final class PanelSurfaceMotion" + motion
-                     + "private enum PanelOutline" + outline + probe)
+                     "@MainActor\nfinal class PanelFrameClock" + clock
+                     + "@MainActor\nfinal class PanelCameraHandoff" + motion
+                     + "private enum PanelOutline" + outline + contour + springs + probe)
     executable = folder / "Probe"
     subprocess.run(["xcrun", "swiftc", "-D", "DEBUG", "-parse-as-library",
                     "-module-cache-path", str(folder / "module-cache"), str(swift),

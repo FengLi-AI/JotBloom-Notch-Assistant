@@ -83,11 +83,15 @@ public final class InspirationLibraryViewModel: ObservableObject {
         }
     }
     @Published public private(set) var filterCategory: InspirationCategory?
+    private var displayedCategory: InspirationCategory?
+    public var switchingCategory: Bool { isInitialLoading && displayedCategory != filterCategory }
     public func filter(_ category: InspirationCategory?) {
         guard screen == .list, category != filterCategory, !isReordering,
               deletionTask == nil, undoTask == nil else { return }
         filterCategory = category
-        items = []; selectedID = nil; nextCursor = nil; isReady = false; feedback = nil
+        // Keep the last committed page visible until the new snapshot is ready.
+        // An empty intermediate page also destroys scroll and keyboard selection.
+        feedback = nil
         reloadFirstPage(preserveSelection: false, preferredID: nil)
     }
     private func pageForCategory(after cursor: InspirationPageCursor?, limit: Int) async throws -> InspirationPage {
@@ -95,7 +99,7 @@ public final class InspirationLibraryViewModel: ObservableObject {
     }
     @Published public private(set) var isReordering = false
     public func move(_ id: Int64, relativeTo target: Int64, after: Bool = false) {
-        guard !isReordering, screen == .list, let actualStore = store as? JotBloomStore else { return }
+        guard !isReordering, !switchingCategory, screen == .list, let actualStore = store as? JotBloomStore else { return }
         isReordering = true
         let loadedCount = items.count
         Task { [weak self] in
@@ -114,10 +118,38 @@ public final class InspirationLibraryViewModel: ObservableObject {
     @Published public private(set) var screen: InspirationLibraryScreen = .list
     @Published public private(set) var detailInspiration: Inspiration?
     @Published public var detailTitle = "" {
-        didSet { handleTextChange() }
+        didSet { if oldValue != detailTitle { handleTextChange() } }
     }
     @Published public var detailBody = "" {
-        didSet { handleTextChange() }
+        didSet { if oldValue != detailBody { handleTextChange() } }
+    }
+
+    /// A manual capture persists its full, original text including the line
+    /// used for its fallback title. Edit that line once in the document.
+    @Published public private(set) var titleFollowsFirstLine = false
+
+    private static func firstLineTitle(_ text: String) -> String {
+        String(text.prefix(30).prefix(while: { !$0.isNewline }))
+    }
+
+    public func editDocument(_ text: String) {
+        guard !isDetailLoading, screen == .detail, text != detailBody else { return }
+        if titleFollowsFirstLine {
+            let title = Self.firstLineTitle(text)
+            if title != detailTitle { detailTitle = title }
+        }
+        detailBody = text
+    }
+
+    public func editIndependentTitle(_ title: String) {
+        guard !isDetailLoading, screen == .detail, title != detailTitle else { return }
+        titleFollowsFirstLine = false
+        detailTitle = title
+    }
+
+    public var completeDocument: String {
+        guard !titleFollowsFirstLine, !detailTitle.isEmpty, detailTitle != Self.firstLineTitle(detailBody) else { return detailBody }
+        return detailBody.isEmpty ? detailTitle : detailTitle + "\n" + detailBody
     }
     @Published public private(set) var detailCategory: InspirationCategory = .idea
     @Published public private(set) var feedback: InspirationLibraryFeedback?
@@ -530,6 +562,7 @@ public final class InspirationLibraryViewModel: ObservableObject {
     }
 
     public func delete(identifier: Int64) {
+        guard !switchingCategory else { return }
         guard deletionTask == nil,
               undoTask == nil,
               let originalIndex = items.firstIndex(where: { $0.id == identifier }) else {
@@ -766,14 +799,14 @@ public final class InspirationLibraryViewModel: ObservableObject {
         isLoadingNextPage = false
         initialLoadTask?.cancel()
         isInitialLoading = true
+        let requested = filterCategory
         initialLoadTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let page = try await pageForCategory(
-                    after: nil,
-                    limit: pageLimit
-                )
-                guard revision == loadRevision else { return }
+                guard !Task.isCancelled else { return }
+                let page = try await store.listInspirationsPage(after: nil, limit: pageLimit, category: requested)
+                guard revision == loadRevision, !Task.isCancelled else { return }
+                displayedCategory = requested
                 items = page.items
                 nextCursor = page.nextCursor
                 selectedID = selection(
@@ -789,6 +822,7 @@ public final class InspirationLibraryViewModel: ObservableObject {
             } catch {
                 guard revision == loadRevision else { return }
                 logFailure(error, operation: "list_inspirations_first_page")
+                if isReady { filterCategory = displayedCategory }
                 if !isReady {
                     items = []
                     selectedID = nil
@@ -920,6 +954,7 @@ public final class InspirationLibraryViewModel: ObservableObject {
         textSaveFailed = false
         detailInspiration = inspiration
         savedDetail = inspiration
+        titleFollowsFirstLine = !inspiration.title.isEmpty && Self.firstLineTitle(inspiration.body) == inspiration.title
         detailTitle = inspiration.title
         detailBody = inspiration.body
         detailCategory = inspiration.category
@@ -931,6 +966,7 @@ public final class InspirationLibraryViewModel: ObservableObject {
         isApplyingDetail = true
         detailInspiration = nil
         savedDetail = nil
+        titleFollowsFirstLine = false
         detailTitle = ""
         detailBody = ""
         detailCategory = .idea

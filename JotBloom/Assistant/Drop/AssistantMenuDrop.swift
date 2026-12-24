@@ -41,6 +41,7 @@ final class AssistantMenuDrop {
         panel.setFrame(NSRect(x: max(frame.minX + 6, min(rect.midX - width / 2, frame.maxX - width - 6)),
                               y: rect.minY - height - 6, width: width, height: height), display: true)
         panel.destination.hovered = nil
+        panel.destination.fileInput = sender.draggingPasteboard.types?.contains(.fileURL) == true
         panel.ignoresMouseEvents = false; panel.orderFrontRegardless()
         if releaseMonitor == nil {
             releaseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp, .rightMouseUp]) { [weak self] _ in self?.leave() }
@@ -119,6 +120,8 @@ final class AssistantMenuDropPanel: NSPanel {
 @MainActor
 final class AssistantMenuDestination: NSView {
     weak var coordinator: AssistantMenuDrop?
+    var studio = false { didSet { needsDisplay = true } }
+    var fileInput = false { didSet { needsDisplay = true } }
     var hovered: AssistantDropSession.Destination? { didSet { needsDisplay = true } }
     override init(frame: NSRect) {
         super.init(frame: frame); registerForDraggedTypes([.fileURL, .string, .init("public.utf8-plain-text")])
@@ -130,9 +133,13 @@ final class AssistantMenuDestination: NSView {
         NSColor.black.setFill(); shape.fill(); NSColor.white.withAlphaComponent(0.12).setStroke(); shape.lineWidth = 0.5; shape.stroke()
         let left = NSRect(x: 6, y: 6, width: bounds.width / 2 - 9, height: bounds.height - 12)
         let right = left.offsetBy(dx: bounds.width / 2 + 3, dy: 0)
-        for (rect, target, title) in [(left, AssistantDropSession.Destination.notch, "存入"), (right, .assistant, "交给助手")] {
-            if hovered == target { NSColor.white.withAlphaComponent(0.16).setFill(); NSBezierPath(roundedRect: rect, xRadius: 20, yRadius: 20).fill() }
-            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white]
+        let storeTitle = studio ? (fileInput ? "加入中转站" : "保存为灵感") : "存入"
+        for (rect, target, title) in [(left, AssistantDropSession.Destination.notch, storeTitle), (right, .assistant, "交给助手")] {
+            if hovered == target {
+                (studio ? NSColor(StudioPalette.paper) : NSColor.white.withAlphaComponent(0.16)).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 20, yRadius: 20).fill()
+            }
+            let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: studio && hovered == target ? NSColor(StudioPalette.ink) : NSColor.white]
             let size = (title as NSString).size(withAttributes: attributes)
             (title as NSString).draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attributes)
         }
@@ -146,7 +153,8 @@ final class AssistantMenuDestination: NSView {
 }
 
 @MainActor
-final class AssistantStatusDropView: NSView {
+final class AssistantStatusDropView: NotchDropView {
+    override var isStatusItem: Bool { true }
     weak var coordinator: AssistantMenuDrop?
     weak var button: NSStatusBarButton?
     var pending = false { didSet { needsDisplay = true } }
@@ -161,13 +169,36 @@ final class AssistantStatusDropView: NSView {
             NSBezierPath(ovalIn: NSRect(x: bounds.maxX - 7, y: bounds.maxY - 7, width: 5, height: 5)).fill()
         }
     }
-    override func mouseDown(with event: NSEvent) { button?.mouseDown(with: event) }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+           event.clickCount == 1, beginEntry(event) {
+            button?.highlight(true)
+        } else {
+            button?.mouseDown(with: event)
+        }
+    }
+    override func mouseUp(with event: NSEvent) {
+        button?.highlight(false)
+        super.mouseUp(with: event)
+    }
     override func rightMouseDown(with event: NSEvent) { button?.rightMouseDown(with: event) }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        coordinator?.enter(sender, anchor: self) == true ? .copy : []
+        if activeStudio != nil { return super.draggingUpdated(sender) }
+        return coordinator?.enter(sender, anchor: self) == true ? .copy : []
     }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
-    override func draggingExited(_ sender: NSDraggingInfo?) { coordinator?.leave() }
-    override func draggingEnded(_ sender: NSDraggingInfo) { coordinator?.leave() }
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { coordinator?.cancel(); return false }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if activeStudio != nil { super.draggingExited(sender) } else { coordinator?.leave() }
+    }
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        if activeStudio != nil { super.draggingEnded(sender) } else { coordinator?.leave() }
+    }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        activeStudio != nil ? super.prepareForDragOperation(sender) : true
+    }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if activeStudio != nil { return super.performDragOperation(sender) }
+        coordinator?.cancel()
+        return false
+    }
 }

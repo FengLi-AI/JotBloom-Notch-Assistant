@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 public enum DatabaseMigrator {
-    public static let currentVersion: Int32 = 12
+    public static let currentVersion: Int32 = 13
 
     static func preflight(_ connection: SQLiteConnection) throws -> Int32 {
         try mapCorruption {
@@ -45,6 +45,8 @@ public enum DatabaseMigrator {
                 try validateVersionEleven(connection)
             case 12:
                 try validateVersionTwelve(connection)
+            case 13:
+                try validateVersionThirteen(connection)
             default:
                 throw PersistenceError.invalidSchema(object: "migration_path")
             }
@@ -96,6 +98,8 @@ public enum DatabaseMigrator {
                 try validateVersionEleven(connection)
             case 12:
                 try validateVersionTwelve(connection)
+            case 13:
+                try validateVersionThirteen(connection)
             default:
                 throw PersistenceError.invalidSchema(object: "migration_path")
             }
@@ -113,6 +117,7 @@ public enum DatabaseMigrator {
             if version < 10 { try migrateVersionNineToTen(connection) }
             if version < 11 { try migrateVersionTenToEleven(connection) }
             if version < 12 { try migrateVersionElevenToTwelve(connection) }
+            if version < 13 { try migrateVersionTwelveToThirteen(connection) }
         }
     }
 

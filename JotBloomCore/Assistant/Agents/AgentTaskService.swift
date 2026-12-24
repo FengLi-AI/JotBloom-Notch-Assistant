@@ -29,7 +29,7 @@ public actor AgentTaskService {
         if monitor == nil { monitor = Task { [weak self] in while !Task.isCancelled { do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }; await self?.tick() } } }
     }
     public func check(custom: String?, discover: Bool = true) async -> AgentAvailability {
-        var found = await CodexConnector.discover(custom: custom)
+        var found = await CodexConnector.discover(custom: custom, allowFallback: discover)
         guard let path = found.path else { return found }
         do {
             var result = try await connector.connect(path: path); self.path = result.ready ? path : nil
@@ -99,7 +99,8 @@ public actor AgentTaskService {
             value.active = true; value.needsResume = false; value.awaitingInterpretation = false; value.lastReply = ""; value.turnID = nil
             value.supervision = .init()
             try await persist(id, value)
-            let turn = try await connector.start(thread: value.threadID!, scope: scope, prompt: prompt)
+            let memory = try store.taskMemoryBlock(id: id)
+            let turn = try await connector.start(thread: value.threadID!, scope: scope, prompt: prompt + memory)
             // Notifications may have arrived before the start response. Merge, don't overwrite them.
             value = try await session(id); value.turnID = turn; try await persist(id, value)
             var updatedState = try await store.executionState(id: id)

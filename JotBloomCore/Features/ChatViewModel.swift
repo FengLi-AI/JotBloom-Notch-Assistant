@@ -38,6 +38,7 @@ public final class ChatViewModel: ObservableObject {
     @Published public var followingLatest = true
     public var onSystemInteraction: ((Bool) -> Void)?
     public var onAccepted: (() -> Void)?
+    public var chatMemoryStrictMode: (() -> Bool)?
     public var onOpenSettings: (() -> Void)?
     public var onRoute: ((ChatTurn, [ChatTurn], Bool) async throws -> AssistantChatResult)?
     @Published public private(set) var savedNote: (turn: String, id: Int64)?
@@ -95,15 +96,23 @@ public final class ChatViewModel: ObservableObject {
         } catch { feedback = ChatError.storage.localizedDescription }
     }
     public func focus() { focusRequest += 1 }
-    public func toggleHistory() {
+    public func toggleHistory(useCachedSessions: Bool = false) {
         guard canManageSessions else { return }
         if showingHistory { showingHistory = false; focus(); return }
         do { try flushDraft() } catch { feedback = "草稿未保存，暂不能离开，请重试。"; return }
+        // While switching directly from Tasks, do not mount the conversation
+        // and focus its composer between the tap and the local query.
+        if useCachedSessions { showingHistory = true }
         busy = true
         Task {
             defer { busy = false }
-            do { try await refreshSessions(); showingHistory = true }
-            catch { feedback = "历史读取未完成，请重试。" }
+            do {
+                try await refreshSessions()
+                if !useCachedSessions { showingHistory = true }
+            } catch {
+                if useCachedSessions && sessions.isEmpty { showingHistory = false }
+                feedback = "历史读取未完成，请重试。"
+            }
         }
     }
     public var canLeaveAssistantConversation: Bool { ready && !summaryPreview && !summarizing && !confirmingDelete }
@@ -137,6 +146,17 @@ public final class ChatViewModel: ObservableObject {
         do { try store.saveAssistantDraftAttachments(next, session: currentSession); attachments = next }
         catch { feedback = "附件未保存，请检查磁盘后重试。" }
     }
+    public func chooseReminder(_ reminder: AssistantTask, for turn: ChatTurn, coordinator: AssistantCoordinator) {
+        guard !busy, currentSession == turn.session else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let receipt = try await coordinator.chooseChatReminder(turn: turn, task: reminder)
+                if currentSession == turn.session { replace(receipt) }
+            } catch { feedback = error.localizedDescription }
+        }
+    }
     public func removeAttachment(_ id: String) {
         guard !busy else { return }
         let next = attachments.filter { $0.id != id }
@@ -158,6 +178,24 @@ public final class ChatViewModel: ObservableObject {
             } catch { feedback = "没能保存任务，草稿和附件已保留，请重试。" }
         }
     }
+    /// Put an explicit quotation in the current composer. Do not create a
+    /// turn, access credentials, clear either draft or start a task here.
+    @discardableResult
+    public func stageQuote(_ source: String) -> Bool {
+        let text = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ready, !busy, !summaryPreview, !summarizing, !confirmingDelete,
+              unsaved == nil, !text.isEmpty else { return false }
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let quote = "“" + lines + "”\n"
+        if !draft.hasSuffix(quote) {
+            let space = draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n"
+            draft += space + quote
+        }
+        showingHistory = false
+        focus()
+        return true
+    }
+
     public func sendFromInspiration(_ text: String) async throws {
         guard ready, !busy, !summaryPreview, unsaved == nil else { throw ChatError.busy }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -181,22 +219,26 @@ public final class ChatViewModel: ObservableObject {
         if source == .aiChat { draftPaused = true; draftTask?.cancel() }
         task = Task { [self] in
             var committed = false
+            var routing = false
             defer {
                 if draftPaused { draftPaused = false; persistDraftLater() }
                 busy = false; authorizing = false; active = nil; task = nil
             }
             do {
                 let config = configuration()
-                _ = try ModelEndpoint.normalize(config.baseURL)
-                guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SettingsError.missingModel }
+                let local = onRoute != nil && source != .inspiration && (MemoryLanguage.localIntent(input) != nil || ReminderCommand.direct(input) != nil)
+                if !local {
+                    _ = try ModelEndpoint.normalize(config.baseURL)
+                    guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SettingsError.missingModel }
+                }
                 let history = try await store.chatContext()
                 let systemPrompt = try await store.chatSystemPrompt(default: defaultSystemPrompt())
-                let messages = try ChatContext.messages(history: history, input: input, systemPrompt: systemPrompt)
+                let baseline = local ? [] : try ChatContext.messages(history: history,input: input,systemPrompt: systemPrompt)
                 try Task.checkCancellation()
-                let key = try await authorizedKey()
+                let key = local ? "" : try await authorizedKey()
                 try Task.checkCancellation()
                 guard config == configuration() else { throw ChatError.stale }
-                let request = try ChatContext.request(configuration: config, key: key, messages: messages)
+                let initialRequest = local ? nil : try ChatContext.request(configuration: config,key: key,messages: baseline)
                 let row: ChatTurn
                 if let retry { row = try await store.retryChat(retry) }
                 else { row = try await store.submitChat(input, token: UUID().uuidString, source: source ?? .aiChat, systemPrompt: systemPrompt) }
@@ -207,8 +249,10 @@ public final class ChatViewModel: ObservableObject {
                 }
                 accepted(); onAccepted?()
                 try Task.checkCancellation()
-                if retry == nil, let onRoute {
+                if (retry == nil || retry?.errorCode == "routingFailed" || local), let onRoute {
+                    routing = source != .inspiration
                     let routed = try await onRoute(row, history, source != .inspiration)
+                    routing = false
                     if case .handled(let finished, let noteID) = routed {
                         active = finished; replace(finished)
                         if let noteID { savedNote = (finished.token, noteID); onSummaryCreated?(noteID) }
@@ -220,6 +264,11 @@ public final class ChatViewModel: ObservableObject {
                 receivedText = false
                 for attempt in 0...1 {
                     do {
+                        guard var request = initialRequest else { throw ChatError.stale }
+                        if let chatMemoryStrictMode {
+                            let messages = try store.chatMessages(turn: row,strict: chatMemoryStrictMode(),systemPrompt: systemPrompt)
+                            request = try ChatContext.request(configuration: config,key: key,messages: messages)
+                        }
                         let result = try await transport.stream(request) { [weak self] text in
                             guard let self else { throw CancellationError() }
                             try await self.append(text)
@@ -237,7 +286,7 @@ public final class ChatViewModel: ObservableObject {
             } catch {
                 let cancelled = Task.isCancelled || stopRequested
                 if committed && unsaved == nil {
-                    do { try await finish(status: cancelled ? .stopped : .failed, code: cancelled ? "stopped" : Self.code(error)) }
+                    do { try await finish(status: cancelled ? .stopped : .failed, code: cancelled ? "stopped" : routing ? "routingFailed" : Self.code(error)) }
                     catch { feedback = ChatError.storage.localizedDescription }
                 } else if !committed { rejected(error) }
                 if unsaved == nil { feedback = cancelled ? "已停止；原文和已收到的文字保留。" : Self.message(error) }
@@ -453,6 +502,8 @@ public final class ChatViewModel: ObservableObject {
     public static func message(_ error: Error) -> String {
         if error is PersistenceError { return ChatError.storage.localizedDescription }
         if let error = error as? ChatError { return error.localizedDescription }
+        if let error = error as? AssistantError { return error.localizedDescription }
+        if let error = error as? ExecutionError { return error.localizedDescription }
         if let error = error as? SettingsError { return error.localizedDescription }
         if let error = error as? URLError, error.code == .timedOut { return "连接超时，请重试。" }
         return "连接中断，请检查网络后重试。"

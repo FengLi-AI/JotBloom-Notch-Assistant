@@ -9,10 +9,14 @@ final class HotZoneWindowController {
     private let onActivate: () -> Void
     private var observerTokens: [NSObjectProtocol] = []
     private var windows: [HotZonePanel] = []
+    private var edgeMonitor: Any?
+    private var localEdgeMonitor: Any?
     private var panelVisible = false
     private var started = false
+    var reservesSystemIsland: () -> Bool = { false }
     var fileShelf: FileShelfDragController?
     var assistantDrop: AssistantDropCoordinator?
+    weak var studioDrop: StudioDrop?
 
 #if DEBUG
     var debugWindowCount: Int { windows.count }
@@ -78,10 +82,19 @@ final class HotZoneWindowController {
     }
 
     func setPanelVisible(_ isVisible: Bool) {
+        let closing = panelVisible && !isVisible
         panelVisible = isVisible
         // Keep the original destination window alive until the mouse is released.
         if isVisible { assistantDrop?.cancel() }
         if fileShelf?.active != true { refresh() }
+        // No mouseEntered event is guaranteed when the receiver appears
+        // under a stationary pointer. Fold directly into its resting hover.
+        if closing, studioDrop?.modern() == true, studioDrop?.attached() == true {
+            let point = NSEvent.mouseLocation
+            for window in windows where HotZoneClickPolicy.contains(point, in: window.frame) {
+                (window.contentView as? NotchDropView)?.resumeAfterDismissal(at: point)
+            }
+        }
     }
 
     private func scheduleRefresh() {
@@ -93,37 +106,87 @@ final class HotZoneWindowController {
     func refresh() {
         guard started else { return }
 
-        if fileShelf?.active == true || assistantDrop?.active == true { return }
+        if fileShelf?.active == true || assistantDrop?.active == true || studioDrop?.hovering == true { return }
+        // Replacing a receiver in the middle of a press breaks mouse-up
+        // delivery. App activations can arrive as late as 200 ms after down.
+        guard !windows.contains(where: { ($0.contentView as? NotchDropView)?.trackingEntry == true }) else { return }
         let fullScreenState = fullScreenDetector.currentState()
-        closeWindows()
-        windows = NSScreen.screens.compactMap { screen in
-            let metrics = ScreenLocator.metrics(for: screen)
-            guard let hotZoneFrame = PanelGeometry.hotZoneFrame(for: metrics) else { return nil }
-            guard HotZoneAvailabilityPolicy.isEnabled(
-                panelVisible: panelVisible,
-                hasPhysicalNotch: true,
-                fullScreenState: fullScreenState
-            ) else {
-                return nil
+        let available = !reservesSystemIsland() && HotZoneAvailabilityPolicy.isEnabled(
+            panelVisible: panelVisible, hasPhysicalNotch: true, fullScreenState: fullScreenState)
+        let frames = available ? NSScreen.screens.compactMap { screen -> CGRect? in
+            guard let frame = PanelGeometry.hotZoneFrame(for: ScreenLocator.metrics(for: screen)),
+                  studioDrop?.coversCamera(frame) != true else { return nil }
+            return frame
+        } : []
+        // The open panel is its own drop destination. A second invisible
+        // window above it would steal the centre of its header and its pull.
+        // WindowServer rounds the requested x origin to a backing pixel.
+        // Comparing against that rounded frame would recreate the receiver
+        // after every app switch on displays with a half-point centre.
+        if frames != windows.map(\.requestedFrame) {
+            closeWindows()
+            windows = frames.map { frame in
+                let window = HotZonePanel(frame: frame, fileShelf: fileShelf, assistantDrop: assistantDrop)
+                (window.contentView as? NotchDropView)?.studioDrop = studioDrop
+                window.onActivate = onActivate
+                window.orderFrontRegardless()
+                return window
             }
-
-            let window = HotZonePanel(frame: hotZoneFrame, fileShelf: fileShelf, assistantDrop: assistantDrop)
-            window.onActivate = onActivate
-            window.orderFrontRegardless()
-            return window
         }
+        updateEdgeTracking()
         logger.debug(
             "Hot zones refreshed for \(self.windows.count, privacy: .public) screen(s); panel visible: \(self.panelVisible, privacy: .public)"
         )
     }
 
+    private func updateEdgeTracking() {
+        guard !panelVisible, !windows.isEmpty, studioDrop?.modern() == true, studioDrop?.attached() == true else {
+            stopEdgeTracking()
+            return
+        }
+        // WindowServer can coalesce the entire journey to the top row.
+        // A small mouse-move-only backstop also handles that final event
+        // being delivered to a neighbouring application's menu. No polling.
+        if edgeMonitor == nil {
+            edgeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                self?.reconcilePointer()
+            }
+        }
+        if localEdgeMonitor == nil {
+            localEdgeMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                self?.reconcilePointer()
+                return event
+            }
+        }
+        reconcilePointer()
+    }
+
+    private func reconcilePointer() {
+        let point = NSEvent.mouseLocation
+        for window in windows {
+            guard let receiver = window.contentView as? NotchDropView else { continue }
+            // Outside the top edge, only an outstanding exit needs work.
+            guard receiver.expectingHover || receiver.protectsClickSequence || HotZoneClickPolicy.contains(point, in: window.frame) else { continue }
+            receiver.reconcilePointer(at: point)
+        }
+    }
+
+    private func stopEdgeTracking() {
+        if let edgeMonitor { NSEvent.removeMonitor(edgeMonitor); self.edgeMonitor = nil }
+        if let localEdgeMonitor { NSEvent.removeMonitor(localEdgeMonitor); self.localEdgeMonitor = nil }
+        for window in windows { (window.contentView as? NotchDropView)?.cancelHover() }
+    }
+
     private func closeWindows() {
+        stopEdgeTracking()
+        studioDrop?.wake.hide(immediately: true)
         windows.forEach { $0.close() }
         windows.removeAll()
     }
 }
 
 private final class HotZonePanel: NSPanel {
+    let requestedFrame: CGRect
     var onActivate: (() -> Void)? {
         didSet { clickView.onActivate = onActivate }
     }
@@ -131,6 +194,7 @@ private final class HotZonePanel: NSPanel {
     private let clickView = HotZoneClickView(frame: .zero)
 
     init(frame: CGRect, fileShelf: FileShelfDragController?, assistantDrop: AssistantDropCoordinator?) {
+        requestedFrame = frame
         super.init(
             contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -143,7 +207,7 @@ private final class HotZonePanel: NSPanel {
         hasShadow = false
         hidesOnDeactivate = false
         ignoresMouseEvents = false
-        acceptsMouseMovedEvents = false
+        acceptsMouseMovedEvents = true
         level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 2)
         collectionBehavior = [.canJoinAllSpaces, .stationary]
         isReleasedWhenClosed = false

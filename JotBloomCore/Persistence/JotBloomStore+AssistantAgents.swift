@@ -102,6 +102,7 @@ extension JotBloomStore {
         try await performAsync { db in
             try db.transaction {
                 guard let task = try Self.assistantTask(id, db: db), task.status == .completed, task.scope?.allowCodex == true else { throw AssistantError.invalidTransition }
+                try Self.recordAdjustment(db,id: id,text: text)
                 var state = try Self.executionState(db, id: id); state.supplements.append(String(text.prefix(8000)))
                 state.lastFingerprint = ""; state.repeats = 0; state.stepLimit = max(state.stepLimit, state.calls + 20); state.timeLimitSeconds = state.activeSeconds + 3600
                 try Self.saveExecutionState(db, id: id, state: state)

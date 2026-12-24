@@ -10,7 +10,19 @@ public final class PromptLibraryViewModel: ObservableObject {
     @Published public private(set) var isLoading = false
     @Published public private(set) var busy = false
     @Published public private(set) var hasMore = false
-    @Published public var favoritesOnly = false { didSet { items = []; hasMore = false; refresh() } }
+    private var displayedFavorites = false
+    private var restoringFilter = false
+    public var switchingFilter: Bool { isLoading && favoritesOnly != displayedFavorites }
+    @Published public var favoritesOnly = false {
+        didSet {
+            guard !restoringFilter, oldValue != favoritesOnly else { return }
+            if editingID != nil, !flushEdit() {
+                favoritesOnly = oldValue
+                return
+            }
+            refresh()
+        }
+    }
     public func toggleFavorite(_ prompt: Prompt) {
         run { [self] in
             try await store.setPromptFavorite(id: prompt.id, favorite: !prompt.isFavorite)
@@ -27,6 +39,8 @@ public final class PromptLibraryViewModel: ObservableObject {
     @Published public private(set) var editingID: Int64?
     @Published public var editedTitle = ""
     @Published public private(set) var detailID: Int64?
+    @Published public private(set) var creating = false
+    public var isEditorOpen: Bool { creating || detailID != nil }
     @Published public private(set) var savedCopyID: Int64?
     @Published public private(set) var editorBackName = "提示词库"
     private var returnFromEditor: (() -> Void)?
@@ -36,11 +50,13 @@ public final class PromptLibraryViewModel: ObservableObject {
     public var onEditorClosed: (() -> Void)?
     private var detailOriginal: Prompt?
     public var hasUnsavedDetail: Bool {
+        if creating { return !detailTitle.isEmpty || !detailContent.isEmpty }
         guard let detailOriginal else { return false }
         return detailTitle != detailOriginal.title || detailContent != detailOriginal.content
     }
     @Published public private(set) var canUndo = false
     public var onPasteboardWritten: ((Int) -> Void)?
+    public var keepOpenAfterCopy: () -> Bool = { false }
     public var onRequestCollapse: (() -> Void)?
     public var onChange: (() -> Void)?
     public var onPromptCreated: ((Int64) -> Void)?
@@ -55,7 +71,18 @@ public final class PromptLibraryViewModel: ObservableObject {
     private var deleted: Prompt?
     public init(store: JotBloomStore, writer: ClipboardWriting) { self.store = store; self.writer = writer }
     deinit { loadTask?.cancel(); actionTask?.cancel(); undoTask?.cancel() }
-    public func activate() { refresh(); if detailID == nil { requestFocus() } }
+    /// A read-only picker must not disturb the active library filter or its selection.
+    public func promptsForInsertion() async throws -> [Prompt] {
+        try await store.listPrompts(limit: 50)
+    }
+
+    /// One viewport is sufficient to cover the first frame. Never warm all
+    /// pages or disturb a filter, edit, or refresh that is already in flight.
+    public func prepareFirstScreen() {
+        guard loadRevision == 0, !busy, !isEditorOpen, !isLoading, items.isEmpty else { return }
+        load(after: nil, pageSize: 6)
+    }
+    public func activate() { refresh(); if !isEditorOpen { requestFocus() } }
     public func requestFocus() { focusRequest += 1 }
     public func select(_ id: Int64) { selectedID = id }
     /// Updated by the rendered grid whenever its available width changes.
@@ -74,30 +101,39 @@ public final class PromptLibraryViewModel: ObservableObject {
         load(after: nil)
     }
     public func loadMore() { guard !isLoading, hasMore else { return }; load(after: items.last) }
-    private func load(after cursor: Prompt?, preferredID: Int64? = nil) {
+    private func load(after cursor: Prompt?, preferredID: Int64? = nil, pageSize: Int = 50) {
         loadRevision += 1; let revision = loadRevision
         loadTask?.cancel(); isLoading = true
-        let visibleCount = max(50, items.count)
+        let requested = favoritesOnly
+        let visibleCount = requested == displayedFavorites ? max(pageSize, items.count) : pageSize
         loadTask = Task { [weak self] in
             guard let self else { return }
             do {
-                var page = try await store.listPrompts(after: cursor, favoritesOnly: favoritesOnly)
+                var page = try await store.listPrompts(after: cursor, limit: pageSize, favoritesOnly: requested)
                 var lastPageCount = page.count
                 if cursor == nil {
-                    while (page.count < visibleCount || (preferredID != nil && !page.contains { $0.id == preferredID })), lastPageCount == 50, !Task.isCancelled {
-                        let next = try await store.listPrompts(after: page.last, favoritesOnly: favoritesOnly)
+                    while (page.count < visibleCount || (preferredID != nil && !page.contains { $0.id == preferredID })), lastPageCount == pageSize, !Task.isCancelled {
+                        let next = try await store.listPrompts(after: page.last, limit: pageSize, favoritesOnly: requested)
                         lastPageCount = next.count; page += next
                     }
                 }
                 guard revision == loadRevision, !Task.isCancelled else { return }
+                displayedFavorites = requested
                 if cursor == nil { items = page } else { items += page.filter { row in !self.items.contains { $0.id == row.id } } }
-                hasMore = lastPageCount == 50
+                hasMore = lastPageCount == pageSize
                 if let preferredID {
                     if items.contains(where: { $0.id == preferredID }) { selectedID = preferredID; listRevealRequest += 1 }
                     else { feedback = "新副本已不在库中，请查看全部或重新搜索。" }
                 }
                 if !items.contains(where: { $0.id == self.selectedID }) { selectedID = items.first?.id }
-            } catch { if revision == loadRevision { feedback = "无法读取提示词，请重试。" } }
+            } catch {
+                if revision == loadRevision {
+                    restoringFilter = true
+                    favoritesOnly = displayedFavorites
+                    restoringFilter = false
+                    feedback = "无法读取提示词，请重试。"
+                }
+            }
             if revision == loadRevision { isLoading = false; loadTask = nil }
         }
     }
@@ -105,6 +141,16 @@ public final class PromptLibraryViewModel: ObservableObject {
         guard !busy, flushEdit() else { return }
         selectedID = prompt.id; editingID = prompt.id; editedTitle = prompt.title
     }
+    public func newPrompt() {
+        guard !busy, !isEditorOpen, flushEdit() else { return }
+        creating = true
+        feedback = nil
+        savedCopyID = nil
+        detailTitle = ""
+        detailContent = ""
+        onEditorOpened?()
+    }
+
     public func openSelected() { if let selectedID { openEditor(selectedID) } }
     public func openEditor(_ id: Int64, returnName: String = "提示词库", onReturn: (() -> Void)? = nil) {
         guard !busy, flushEdit() else { return }
@@ -125,6 +171,7 @@ public final class PromptLibraryViewModel: ObservableObject {
             feedback = "有未保存的修改，请先保存或点“放弃修改”。"
             return false
         }
+        creating = false
         detailID = nil; detailOriginal = nil; detailTitle = ""; detailContent = ""
         editorBackName = "提示词库"; returnFromEditor = nil
         feedback = nil; refresh(); requestFocus(); onEditorClosed?()
@@ -136,11 +183,37 @@ public final class PromptLibraryViewModel: ObservableObject {
         destination?()
         return true
     }
-    public func saveDetail(asNew: Bool = false) {
+    /// An explicit title that happens to start like the body is still
+    /// the user's title. Only hide a mechanically generated one.
+    public var detailUsesAutomaticTitle: Bool {
+        detailOriginal?.titleSource == .fallback && detailOriginal?.title == detailTitle
+    }
+
+    public func saveDetail(asNew: Bool = false, automaticTitle: Bool = false) {
+        if creating && !busy {
+            let title = detailTitle, content = detailContent
+            run { [self] in
+                let id = try await store.createPrompt(title: title, content: content, token: UUID().uuidString,
+                                                      timestamp: Int64(Date().timeIntervalSince1970 * 1000))
+                guard let saved = try await store.prompt(id: id) else { throw PromptError.missing }
+                creating = false
+                selectedID = id
+                detailID = id
+                detailOriginal = saved
+                if detailTitle == title { detailTitle = saved.title }
+                feedback = "已保存到提示词库"
+                if favoritesOnly { favoritesOnly = false }
+                load(after: nil, preferredID: id)
+                onChange?()
+            }
+            return
+        }
         guard let id = detailID, !busy else { return }
         let title = detailTitle, content = detailContent, token = UUID().uuidString
         run { [self] in
-            let savedID = try await store.savePromptEdits(id: id, title: title, content: content, asNew: asNew, token: token, timestamp: Int64(Date().timeIntervalSince1970 * 1000))
+            let savedID = try await store.savePromptEdits(id: id, title: title, content: content,
+                asNew: asNew, token: token, timestamp: Int64(Date().timeIntervalSince1970 * 1000),
+                automaticTitle: automaticTitle)
             guard let saved = try await store.prompt(id: savedID) else { throw PromptError.missing }
             detailOriginal = saved; detailID = savedID; selectedID = savedID
             if asNew { savedCopyID = savedID }
@@ -162,7 +235,7 @@ public final class PromptLibraryViewModel: ObservableObject {
         feedback = "已切换到全部并定位新副本"
     }
     public func copyDetail() {
-        guard detailID != nil, !busy else { return }
+        guard isEditorOpen, !busy else { return }
         do {
             let count = try writer.writeText(detailContent)
             onPasteboardWritten?(count); feedback = "已复制编辑区正文，面板保留；复制不会保存修改"
@@ -170,7 +243,7 @@ public final class PromptLibraryViewModel: ObservableObject {
     }
     public func cancelEdit() { editingID = nil; editedTitle = ""; refresh(); requestFocus() }
     @discardableResult public func flushEdit() -> Bool {
-        if detailID != nil && (busy || hasUnsavedDetail) {
+        if isEditorOpen && (busy || hasUnsavedDetail) {
             feedback = busy ? "正在保存，请稍候。" : "有未保存的修改，请先保存或点“放弃修改”。"
             return false
         }
@@ -200,7 +273,7 @@ public final class PromptLibraryViewModel: ObservableObject {
             guard revision == actionRevision, !Task.isCancelled else { return }
             let changeCount = try writer.writeText(prompt.content)
             onPasteboardWritten?(changeCount); feedback = "已复制"
-            if collapse { onRequestCollapse?() }
+            if collapse && !keepOpenAfterCopy() { onRequestCollapse?() }
         }
     }
     public func deleteSelected() { if let selectedID { delete(selectedID) } }

@@ -28,7 +28,7 @@ struct AssistantSupervisionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: "checkmark.shield").foregroundStyle(BloomTheme.blue)
+                Image(systemName: "checkmark.shield").bloomLinkTone()
                 Text("萌生监督").font(BloomTypography.font(12, role: .label))
                 Spacer(minLength: 8)
                 if let date = session.supervision?.reviewedAt {
@@ -92,7 +92,7 @@ struct AssistantResultImageView: View {
         guard protectingFocus else { return }
         protectingFocus = false; model.onSystemInteraction?(false)
     }
-    private static func thumbnail(_ data: Data) throws -> Data {
+    nonisolated private static func thumbnail(_ data: Data) throws -> Data {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 1800, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw ExecutionError.unreadable("图片无法预览，可使用“打开文件”检查。") }
         let result = NSMutableData()

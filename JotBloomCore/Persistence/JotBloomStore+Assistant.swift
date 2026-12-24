@@ -155,24 +155,35 @@ extension JotBloomStore {
     func transitionAssistantTask(id: String, event: TaskTransitionEvent, text: String) async throws {
         try await performAsync { db in
             try db.transaction {
-                guard let task = try Self.assistantTask(id, db: db) else { throw AssistantError.missing }
-                let next = try TaskTransition.next(from: task.status, event: event), time = Self.chatNow()
-                let row = try db.prepare("UPDATE assistant_tasks SET status=?,updated_at_ms=?,completed_at_ms=CASE WHEN ? THEN ? ELSE NULL END WHERE id=?", operation: "transition_assistant")
-                try row.bind(next.rawValue, at: 1); try row.bind(time, at: 2); try row.bind(Int64(next.isTerminal ? 1 : 0), at: 3)
-                try row.bind(time, at: 4); try row.bind(id, at: 5); try row.executeDone()
-                try Self.appendAssistantEvent(db, taskID: id, kind: next.rawValue, text: text, time: time)
-                if next.isTerminal {
-                    let cancel = try db.prepare("UPDATE assistant_reminders SET state='cancelled' WHERE task_id=? AND state='pending'", operation: "cancel_task_reminders")
-                    try cancel.bind(id, at: 1); try cancel.executeDone()
-                }
+                try Self.transitionAssistantTask(db, id: id, event: event, text: text)
             }
+        }
+    }
+
+    static func transitionAssistantTask(_ db: SQLiteConnection, id: String, event: TaskTransitionEvent, text: String) throws {
+        guard let task = try Self.assistantTask(id, db: db) else { throw AssistantError.missing }
+        let next = try TaskTransition.next(from: task.status, event: event), time = Self.chatNow()
+        let row = try db.prepare("UPDATE assistant_tasks SET status=?,updated_at_ms=?,completed_at_ms=CASE WHEN ? THEN ? ELSE NULL END WHERE id=?", operation: "transition_assistant")
+        try row.bind(next.rawValue, at: 1); try row.bind(time, at: 2); try row.bind(Int64(next.isTerminal ? 1 : 0), at: 3)
+        try row.bind(time, at: 4); try row.bind(id, at: 5); try row.executeDone()
+        try Self.appendAssistantEvent(db, taskID: id, kind: next.rawValue, text: text, time: time)
+        if next.isTerminal {
+            let series = try db.prepare("UPDATE assistant_recurrences SET state='stopped',next_fire_at_ms=NULL WHERE task_id=? AND state='active'", operation: "cancel_task_series")
+            try series.bind(id, at: 1)
+            try series.executeDone()
+            let cancel = try db.prepare("UPDATE assistant_reminders SET state='cancelled' WHERE task_id=? AND (state='pending' OR (?='cancelled' AND state IN ('delivered','missed')))", operation: "cancel_task_reminders")
+            try cancel.bind(id, at: 1); try cancel.bind(next.rawValue, at: 2); try cancel.executeDone()
         }
     }
     func deleteAssistantTask(id: String) async throws {
         try await performAsync { db in
-            let row = try db.prepare("DELETE FROM assistant_tasks WHERE id=? AND status IN ('completed','failed')", operation: "delete_assistant")
-            try row.bind(id, at: 1); try row.executeDone()
-            guard try db.changesCount() == 1 else { throw AssistantError.invalidTransition }
+            try db.transaction {
+                let row = try db.prepare("DELETE FROM assistant_tasks WHERE id=? AND status IN ('completed','failed')", operation: "delete_assistant")
+                try row.bind(id, at: 1); try row.executeDone()
+                guard try db.changesCount() == 1 else { throw AssistantError.invalidTransition }
+                let clear = try db.prepare("UPDATE assistant_discoveries SET text='',task_id=NULL,state='dismissed' WHERE task_id=?", operation: "clear_deleted_task_discoveries")
+                try clear.bind(id, at: 1); try clear.executeDone()
+            }
         }
     }
     func recoverAssistantTasks() async throws {

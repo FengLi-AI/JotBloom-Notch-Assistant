@@ -31,6 +31,46 @@ final class IslandPresentationTests: XCTestCase {
         XCTAssertEqual(queue.waiting.count, 1)
     }
 
+    func testExternalRepliesNeverOpenTheLocalTaskListOrTheWrongApp() {
+        var queue = IslandEventQueue()
+        let first = IslandContent.codex(.desktop, canReturn: true)
+        let other = IslandContent.codex(.desktop, canReturn: true)
+        let terminal = IslandContent.codex(.terminal, canReturn: true)
+        let local = event(.completed)
+        for item in [first, terminal, local, other] { queue.enqueue(item, at: 1, presenting: true) }
+        XCTAssertEqual(queue.current?.content.actions.map(\.id), ["dismiss", "returnToCodex"])
+        XCTAssertEqual(queue.current?.content.completionCount, 2)
+        XCTAssertEqual(queue.current?.content.id, first.id)
+        XCTAssertEqual(terminal.actions.map(\.id), ["dismiss"])
+        XCTAssertEqual(queue.codexIDs(for: [.desktop]), [first.id, other.id])
+        queue.resolve(queue.codexIDs(for: [.desktop]))
+        queue.advance()
+        XCTAssertEqual(queue.current?.events, [terminal])
+        queue.suspend()
+        queue.enqueue(.codex(.editor, canReturn: false), at: 90, presenting: false)
+        queue.resolve(queue.codexIDs(for: [.editor, .terminal]))
+        queue.resume()
+        XCTAssertEqual(queue.current?.events, [local])
+        XCTAssertTrue(queue.waiting.isEmpty)
+        XCTAssertFalse(queue.hasPending)
+    }
+
+    func testHeldRepliesCoalesceOnlyWhenTheyShareADestination() {
+        var queue = IslandEventQueue()
+        queue.enqueue(.codex(.desktop, canReturn: true), at: 0, presenting: false)
+        queue.enqueue(.codex(.editor, canReturn: false), at: 1, presenting: false)
+        queue.enqueue(.codex(.desktop, canReturn: false), at: 50, presenting: false)
+        queue.enqueue(event(.completed), at: 53, presenting: false)
+        queue.resume()
+        XCTAssertEqual(queue.current?.content.completionCount, 2)
+        XCTAssertEqual(queue.current?.content.actions.map(\.id), ["dismiss"])
+        XCTAssertEqual(queue.waiting.count, 2)
+        queue.resolve(queue.codexIDs(for: Set(IslandContent.CodexSource.allCases)))
+        queue.advance()
+        XCTAssertNil(queue.current?.content.codexSource)
+        XCTAssertEqual(queue.current?.events.count, 1)
+    }
+
     func testSuppressionCombinesHeldEventsOnResume() {
         var queue = IslandEventQueue()
         queue.enqueue(event(.completed), at: 0, presenting: true)

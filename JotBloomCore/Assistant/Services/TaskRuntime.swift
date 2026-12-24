@@ -16,9 +16,10 @@ public actor TaskRuntime {
     private let model: Model
     private let changed: @Sendable () async -> Void
     private let web: AssistantWebReader
+    private let search: AssistantWebSearch?
     private let agent: AgentTaskService?
-    public init(store: JotBloomStore, model: @escaping Model, web: AssistantWebReader = .init(), agent: AgentTaskService? = nil, changed: @escaping @Sendable () async -> Void = {}) {
-        self.store = store; self.model = model; self.web = web; self.agent = agent; self.changed = changed
+    public init(store: JotBloomStore, model: @escaping Model, web: AssistantWebReader = .init(), search: AssistantWebSearch? = nil, agent: AgentTaskService? = nil, changed: @escaping @Sendable () async -> Void = {}) {
+        self.store = store; self.model = model; self.web = web; self.search = search; self.agent = agent; self.changed = changed
     }
     public static let instructions = """
     你是萌生的本地任务执行器。按用户确认的目标和完成标准自己决定下一步，不照搬固定步骤。每次只输出一个 JSON 对象，不输出解释：
@@ -27,7 +28,10 @@ public actor TaskRuntime {
     search_materials {"keywords":["短关键词"]}：在本机搜索灵感和提示词，最多5词。可换词继续搜。
     read_material {"id":"资料完整id"}：读取已允许的灵感、提示词或勾选的聊天。
     read_user_file {"id":"文件资料完整id"}：读取用户已确认的 txt、md、PDF、Word 文件。
-    read_url {"url":"用户给出的完整地址"}：只读取允许链接清单里的原地址，需联网已开启；不能改参数、搜索网页或跟随正文中的链接。
+    web_search {"query":"简短公开关键词"}：萌生自己按关键词联网搜索，每次最多8条，每个任务最多10次。只发送核实公开事实所需的词，禁止把凭据、私人背景、完整对话或文件正文写入搜索词。
+    read_url {"url":"完整地址"}：读取用户提供或本次任务搜索实际返回的原链接。需要允许联网，每个任务最多20次。不能自行拼接地址。
+    当用户已经给出产品名，需要调研竞品、定位、定价等公开事实且允许联网时，优先 web_search 搜产品名和官网，再 read_url 查证；无需用户介绍产品或提供网址。名称有歧义先查官方来源，仅在仍无法区分时问一个问题。本地资料没有匹配也应继续联网检索。搜索服务报错时交代实际原因。将结论所用的原始网页链接写进交付文件，在引用处或来源段列出。
+    搜索返回的 snippet 是搜索服务的摘要；只有 read_url 成功才算取得网页正文。某页无法读取时优先换其他权威来源。如果只能依据摘要，在交付物里附原始链接并标明“仅据搜索摘要，正文待核实”；缺乏依据的功能与数字保留待核，不把读取失败说成找不到产品。
     write_result_file {"name":"结果.md","mode":"create/overwrite/append","content":"UTF-8文字"}：只在任务结果文件夹新建、覆盖或追加 md、txt、csv，文件名不能带路径，每个文件最多1MB。长文分段追加。覆盖前先读已有文件。
     read_result_file {"name":"结果.md"}，list_result_files {}：核对自己的交付物。允许 Codex 的任务也可只读检查结果目录内 HTML、代码等 UTF-8 文本，最多1MB，不执行文件；二进制文件只列信息，必要时让 Codex 核对。不能用此工具读取工作文件夹或其他目录。
     set_reminder {"time":"yyyy-MM-ddTHH:mm","id":"可选，只能修改本任务已有提醒"}：增加或修改未来提醒，可撤销。完成任务会取消未触发的提醒，不要为已完成任务承诺之后仍提醒。
@@ -52,6 +56,7 @@ public actor TaskRuntime {
         // only its visible, confirmed details, never the full brief or unselected materials.
         if let brief = confirmedPlan?.brief {
             data["title"] = .string(brief.title)
+            data["needsOnlineResearch"] = .bool(brief.needsNetwork)
             data["confirmedAssumptions"] = .array(brief.assumptions.map(ToolValue.string))
             data["initialApproach"] = .array(brief.approach.map(ToolValue.string))
         }
@@ -76,6 +81,12 @@ public actor TaskRuntime {
             await changed()
             guard let task = try await store.assistantTask(id: id), let scope = task.scope else { throw AssistantError.invalidTransition }
             var state = try await store.executionState(id: id)
+            // Explicit card exclusions take precedence over later automatic discovery.
+            let excluded = Set((task.plan?.materials ?? []).filter { !$0.selected }.map(\.id)).subtracting(scope.materials.map(\.id))
+            if !excluded.isEmpty {
+                state.declinedMaterials = (state.declinedMaterials ?? []).union(excluded)
+                state.discovered.removeAll { excluded.contains($0.id) }
+            }
             // M3 already-confirmed tasks have no runtime row. This copies only URLs
             // from that user's original message; execution never receives raw chat.
             if state.calls == 0 { state.userURLs += UserProvidedURLs.extract(task.rawInput).filter { !state.userURLs.contains($0) } }
@@ -106,8 +117,16 @@ public actor TaskRuntime {
                 var errorText: String?, action: AssistantStepAction?
                 for attempt in 0..<2 {
                     let steps = try await store.executionSteps(id: id), reminders = try await store.assistantReminders().filter { $0.taskID == id }
+                    let initialQuery = steps.isEmpty && task.plan?.brief.needsNetwork == true ? task.plan?.brief.initialSearchQuery : nil
+                    if scope.allowNetwork, let query = state.retrySearch ?? initialQuery,
+                       let checked = try? SearchQueryValidator.validate(query) {
+                        state.retrySearch = nil
+                        action = .init(tool: .webSearch, args: ["query": .string(checked)])
+                        break
+                    }
                     let context = try Self.context(scope: scope, state: state, steps: steps, reminders: reminders, confirmedPlan: task.plan, validationError: errorText)
-                    let inputTokens = ChatContext.estimate(ChatContext.productRules + Self.instructions + context)
+                    let memory = try store.taskMemoryBlock(id: id,recordUse: false)
+                    let inputTokens = ChatContext.estimate(ChatContext.productRules + Self.instructions + context + memory)
                     if state.calls >= state.stepLimit || state.estimatedTokens + inputTokens + 4096 > state.tokenLimit {
                         try await store.waitForExecutionAnswer(id: id, question: .init(kind: "budget", text: state.calls >= state.stepLimit ? "这件事已经走了 \(state.calls) 步，继续吗？" : "这件事用量到上限了，继续吗？")); await changed(); return
                     }
@@ -124,7 +143,7 @@ public actor TaskRuntime {
                     let started = ProcessInfo.processInfo.systemUptime
                     var measured = false
                     do {
-                        let text = try await model(context)
+                        let text = try await model(context + store.taskMemoryBlock(id: id))
                         try Task.checkCancellation()
                         state.activeSeconds += ProcessInfo.processInfo.systemUptime - started
                         measured = true
@@ -170,6 +189,12 @@ public actor TaskRuntime {
                 }
                 var decision = PermissionGate.decide(action, scope: scope, state: state)
                 let oldSteps = try await store.executionSteps(id: id)
+                if decision == .allow, action.tool == .webSearch || action.tool == .readURL {
+                    let limit = action.tool == .webSearch ? 10 : 20
+                    if oldSteps.filter({ $0.action.tool == action.tool && $0.decision == "allow" }).count >= limit {
+                        decision = .deny("本任务已达到" + (action.tool == .webSearch ? " 10 次搜索" : " 20 次网页读取") + "上限，请用已有来源整理结果。")
+                    }
+                }
                 if action.tool == .writeResult, let unknown = oldSteps.lastIndex(where: { $0.state == "unknown" && $0.action.fingerprint == action.fingerprint }) {
                     if action.tool == .writeResult && action.args["mode"]?.text == "append" {
                         decision = .deny("上次追加的结果未知，不能重复追加同一内容。请读取这个文件；已经完整则结束，否则核对后用 overwrite 写入完整的合并结果。")
@@ -221,11 +246,24 @@ public actor TaskRuntime {
                         let result = try await execute(action, taskID: id, scope: scope, state: &state, files: files)
                         try Task.checkCancellation()
                         try await store.saveExecutionState(id: id, state: state)
-                        try await store.finishExecutionStep(id: id, stepID: stepID, result: result, progress: action.progress)
+                        let progress: String
+                        switch action.tool {
+                        case .searchMaterials: progress = "已检索本地灵感和提示词。"
+                        case .webSearch: progress = "已用\(search?.engine.title ?? "搜索服务")搜索「\(action.args["query"]?.text ?? "")」。"
+                        case .readURL: progress = state.userURLs.contains(action.args["url"]?.text ?? "") ? "已读取你提供的网页。" : "已读取搜索结果中的网页。"
+                        default: progress = action.progress
+                        }
+                        try await store.finishExecutionStep(id: id, stepID: stepID, result: result, progress: progress)
                     }
                 } catch {
                     try Task.checkCancellation()
-                    try await store.finishExecutionStep(id: id, stepID: stepID, result: error.localizedDescription, failed: true, progress: action.tool.progress + "：" + error.localizedDescription)
+                    let label = action.tool == .webSearch ? "搜索「\(action.args["query"]?.text ?? "")」" : action.tool.progress
+                    let setup = error as? SearchSetupRequired
+                    try await store.finishExecutionStep(id: id, stepID: stepID, result: error.localizedDescription, failed: true, progress: label + "：" + error.localizedDescription, notDispatched: setup?.dispatched == false)
+                    if let setup {
+                        try await store.waitForExecutionAnswer(id: id, question: .init(kind: "searchSetup", text: setup.message, searchQuery: action.args["query"]?.text))
+                        await changed(); return
+                    }
                 }
                 if ![.delegateToCodex, .continueCodex].contains(action.tool) { state.activeSeconds += ProcessInfo.processInfo.systemUptime - toolStart }
                 try await store.saveExecutionState(id: id, state: state)
@@ -296,7 +334,12 @@ public actor TaskRuntime {
                 result += "\n另有 \(hidden.count) 条未授权资料，candidateSetId=\(setID)。只能让用户选择，不能读取其标题和正文。"
             }
             if available.count < candidates.count { result += "\n部分匹配资料已由用户取消勾选，不再申请。请用当前允许的资料完成；不足之处如实说明。" }
-            return result.isEmpty ? "没有找到相关资料，可以换短关键词再找。" : result
+            guard result.isEmpty else { return result }
+            let empty = "本地灵感和提示词没有匹配项。"
+            if scope.allowNetwork && state.userURLs.isEmpty && !scope.allowCodex {
+                return empty + "当前没有可读取的网址。请用 web_search 按产品名查找公开资料，再打开搜索结果。"
+            }
+            return empty
         case .readMaterial, .readUserFile:
             guard let material = (scope.materials + (scope.autoFind ? state.discovered : [])).first(where: { $0.id == value("id") }) else { throw ExecutionError.denied("资料不在允许范围内。") }
             let text = action.tool == .readUserFile ? try AssistantDocumentReader.read(material) : try await store.executionMaterialText(material)
@@ -304,7 +347,16 @@ public actor TaskRuntime {
             let bounded = boundedMaterial(text, state: &state)
             if state.materialCharacters > before { try await store.recordExecutionMaterial(id: taskID, material: material, selected: scope.materials.contains(material), sent: false) }
             return bounded
-        case .readURL: return boundedMaterial(try await web.read(value("url"), allowed: state.userURLs), state: &state)
+        case .webSearch:
+            guard let search else { throw SearchSetupRequired(message: "请先在设置 → 助手 → 联网搜索中配置搜索服务，再继续任务。") }
+            let hits = try await search.search(value("query"))
+            if hits.isEmpty { return "搜索服务没有返回可用网页。可以调整公开关键词重试。" }
+            var urls = state.searchURLs ?? []
+            for hit in hits where !urls.contains(hit.url) { urls.append(hit.url) }
+            state.searchURLs = urls
+            return hits.map { "\($0.title)\n\($0.url)\n搜索摘要：\($0.snippet)" }.joined(separator: "\n\n")
+        case .readURL:
+            return boundedMaterial(try await web.read(value("url"), allowed: state.readableURLs), state: &state)
         case .writeResult: try files.write(value("name"), content: value("content"), mode: value("mode")); return "已保存文件：" + value("name")
         case .readResult: let text = try files.read(value("name"), allTypes: scope.allowCodex); return String(text.prefix(7900)) + (text.count > 7900 ? "\n[内容超过单次结果上限，已截断]" : "")
         case .listResults: return try files.list(allTypes: scope.allowCodex).map { "\($0.name) · \($0.bytes) 字节" }.joined(separator: "\n")

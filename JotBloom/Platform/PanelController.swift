@@ -6,9 +6,78 @@ import OSLog
 import QuartzCore
 import SwiftUI
 
+/// Synchronize continuous motion with the display hosting this panel. A
+/// disconnected screen stops its link, so an in-flight dismissal must also
+/// have a way to finish offscreen. There is no clock while the panel rests.
 @MainActor
-final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
+final class PanelFrameClock: NSObject {
+    private var linkStop: (() -> Void)?
+    private var timer: Timer?
+    private var check: Timer?
+    private var lastFrame: CFTimeInterval = 0
+    private var step: ((PanelFrameClock) -> Void)?
+
+    init(screen: NSScreen?, classicRate: Double = 60, step: @escaping (PanelFrameClock) -> Void) {
+        self.step = step
+        super.init()
+        if #available(macOS 14, *), let screen {
+            let ceiling = Float(min(120, max(30, screen.maximumFramesPerSecond)))
+            let link = screen.displayLink(target: self, selector: #selector(refresh(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, ceiling), maximum: ceiling, preferred: ceiling)
+            linkStop = { link.invalidate() }
+            lastFrame = CACurrentMediaTime()
+            link.add(to: .main, forMode: .common)
+            let safety = Timer(timeInterval: 0.07, repeats: true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    guard CACurrentMediaTime() - self.lastFrame > 0.065 else { return }
+                    self.linkStop?()
+                    self.linkStop = nil
+                    timer.invalidate()
+                    self.useTimer(rate: 60)
+                    self.advance()
+                }
+            }
+            check = safety
+            RunLoop.main.add(safety, forMode: .common)
+        } else {
+            useTimer(rate: screen.map { Double(max(30, min(120, $0.maximumFramesPerSecond))) } ?? classicRate)
+        }
+    }
+
+    @objc private func refresh(_ sender: AnyObject) { advance() }
+
+    private func advance() {
+        lastFrame = CACurrentMediaTime()
+        step?(self)
+    }
+
+    private func useTimer(rate: Double) {
+        let fallback = Timer(timeInterval: 1 / rate, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.advance()
+            }
+        }
+        timer = fallback
+        RunLoop.main.add(fallback, forMode: .common)
+    }
+
+    func invalidate() {
+        step = nil
+        timer?.invalidate()
+        timer = nil
+        check?.invalidate()
+        check = nil
+        linkStop?()
+        linkStop = nil
+    }
+}
+
+@MainActor
+final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSSharingServicePickerDelegate {
     var onRequestHide: (() -> Void)?
+    var onRequestResume: (() -> Void)?
 #if DEBUG
     var onDebugSettingsRequest: (() -> Void)?
 #endif
@@ -29,7 +98,9 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     private var fileDragActive = false
     private var shelfPreviousPreview = false
     private var shelfPreviousExpansion = false
+    var onCopyNote: (String) -> Bool = { _ in false }
     var onChatCopy: (String) -> Bool = { _ in false }
+    private var sharePicker: NSSharingServicePicker?
     private var systemInteractionDepth = 0
     private var focusEventGeneration: UInt64 = 0
     private var restoringSystemFocus = false
@@ -38,9 +109,35 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     private var appearanceReveal: BloomThemeRevealView?
     private var closingVisual: NSWindow?
     private var closingMotion: PanelSurfaceMotion?
-    private var surfaceMotion: PanelSurfaceMotion { (panel.contentView as! PanelMaterialView).motion }
-    private var frameAnimationTimer: Timer?
+    private struct StudioRetraction {
+        let preserveEditor: Bool
+    }
+    private var retraction: StudioRetraction?
+    private var surfaceMotion: PanelSurfaceMotion { (panel.contentView as! PanelCanvas).surface.motion }
+    private var frameAnimationTimer: PanelFrameClock?
     private var currentMetrics: ScreenMetrics?
+    private var displayID: CGDirectDisplayID?
+    private var floatingPositions: [CGDirectDisplayID: FloatingPanelPosition] = [:]
+    private var pullStart: CGRect?
+    private var alignedPull: PanelPullAction?
+    private var dragStart: CGPoint?
+    private var layoutQueued = false
+    private var needsRestyle = false
+    private var modernFrameTarget: CGRect?
+    var onLayoutChange: (() -> Void)?
+    var onStripChange: (() -> Void)?
+    var parkedFrame: CGRect? {
+        guard isParked, panelState.isPresented, let metrics = currentMetrics else { return nil }
+        return layout(metrics, expanded: panelState.isExpanded).frame
+    }
+    var interfacePreferences: PanelPreferences { panelState.preferences }
+    var usesStudio: Bool { panelState.modern }
+    var retainsCopies: Bool { panelState.modern && (panelState.pinned || panelState.isParked) }
+    var pasteTextOnDemand: () -> String? {
+        get { panelState.pasteTextOnDemand }
+        set { panelState.pasteTextOnDemand = newValue }
+    }
+    var studioDrop: StudioDrop { panelState.drop }
     private var expansionChangesAnimated = true
     private var expansionUpdateGeneration: UInt64 = 0
     private var detailTransitionInProgress = false
@@ -82,17 +179,60 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         assistantModel?.coordinator.$tasks.sink { [weak self] tasks in
             self?.panelState.assistantNeedsAttention = tasks.contains { $0.status.group == .attention } || assistantModel?.coordinator.deliveredReminders.isEmpty == false
         }.store(in: &cancellables)
-        fileShelfDrag?.panelFrame = { [weak self] in self?.panel.frame ?? .zero }
+        fileShelfDrag?.panelFrame = { [weak self] in self?.panel.visibleSurface ?? .zero }
         fileShelfDrag?.onActivity = { [weak self] active in
             self?.focusEventGeneration &+= 1
             self?.fileDragActive = active
         }
+        // A range belongs to a specific draft. In particular, editing in
+        // Classic must not select unrelated text when switching back.
+        inspirationViewModel.$text.dropFirst().sink { [weak self] incoming in
+            guard let self, panelState.draftCursor.editor == nil, panelState.draftCursor.range != nil,
+                  !incoming.utf16.elementsEqual(inspirationViewModel.text.utf16) else { return }
+            panelState.draftCursor.range = nil
+        }.store(in: &cancellables)
+        studioDrop.modern = { [weak self] in self?.panelState.modern == true }
+        studioDrop.primary = { [weak self] in self?.panelState.preferences.defaultSlot ?? .inspiration }
+        studioDrop.attached = { [weak self] in self?.panelState.preferences.placement == .automatic }
+        studioDrop.coversCamera = { [weak self] frame in
+            guard let self, panelState.modern, panelState.isPresented, panelState.anchor == .notch else { return false }
+            return panel.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
+        }
+        studioDrop.presented = { [weak self] in self?.panelState.isPresented == true }
+        studioDrop.reduced = { [weak self] in self?.panelState.reducesMotion ?? true }
+        studioDrop.canAppend = { [weak self] in
+            guard let self else { return false }
+            return inspirationViewModel.isReady && !inspirationViewModel.hasPendingSave &&
+                !panelState.draftCursor.composing && !panelState.fileShelfPreview && !suspendedForDirectorySelection
+        }
+        studioDrop.append = { [weak self] text in
+            guard let self, !panelState.draftCursor.composing,
+                  inspirationViewModel.appendDroppedText(text) else { return false }
+            panelState.draftCursor.range = NSRange(location: inspirationViewModel.text.utf16.count, length: 0)
+            return true
+        }
+        studioDrop.reveal = { [weak self] notice in
+            guard let self else { return }
+            switch notice.kind {
+            case .draft:
+                requestSelectTab(.inspiration)
+            case .text:
+                requestSelectTab(.inspirationLibrary) { [weak self] in
+                    if case let .saved(id?) = notice.progress {
+                        self?.openInspirationFromLibrary(identifier: id)
+                    }
+                }
+            case .files:
+                requestSelectTab(.fileShelf) { [weak self] in self?.fileShelfModel?.resetFilters() }
+            }
+        }
+        observePanelLayout()
         panelState.onChangeAppearance = { [weak self] appearance, rect in self?.changeAppearance(appearance, controlRect: rect) }
         settingsModel?.onShortcutRecordingChanged = { [weak self] active in self?.setShortcutRecording(active) }
         chatModel?.onSystemInteraction = { [weak self] in self?.setSystemInteraction($0) }
         chatModel?.onAccepted = { [weak self] in
             guard let self, panelState.selectedTab == .chat, !panelState.isSettingsOpen else { return }
-            if !panelState.isExpanded { panelState.expand() }
+            if !panelState.modern && !panelState.isExpanded { panelState.expand() }
         }
         chatModel?.onOpenSettings = { [weak self] in
             self?.openSettings()
@@ -102,12 +242,12 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             guard let self else { return }
             promptPreviousExpansion = panelState.isExpanded
             panelState.isPromptEditorOpen = true
-            panelState.expand()
+            if !panelState.modern { panelState.expand() }
         }
         promptModel?.onEditorClosed = { [weak self] in
             guard let self else { return }
             panelState.isPromptEditorOpen = false
-            if !promptPreviousExpansion { panelState.collapse() }
+            if !panelState.modern && !promptPreviousExpansion { panelState.collapse() }
         }
         globalSearchViewModel.onOpenPrompt = { [weak self] id in
             guard let self else { return }
@@ -126,7 +266,8 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }.store(in: &cancellables)
 
         inspirationLibraryViewModel.onRequestExpand = { [weak self] in
-            self?.panelState.expand()
+            guard let self, !panelState.modern else { return }
+            panelState.expand()
         }
         inspirationLibraryViewModel.onDetailLoadFailure = {
             [weak self] identifier, message in
@@ -145,6 +286,10 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
                 // @Published emits before assignment. Resizing synchronously can
                 // lay out the embedded native grid using the previous SwiftUI route.
                 guard let self else { return }
+                if panelState.modern {
+                    queueLayout()
+                    return
+                }
                 expansionUpdateGeneration &+= 1
                 // present/dismiss own their final frame. A deferred reset must not
                 // cancel the new presentation's fade and leave its alpha at zero.
@@ -164,10 +309,48 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             }
             .store(in: &cancellables)
 
+        let notifications = NotificationCenter.default
+        notifications.publisher(for: .NSSystemTimeZoneDidChange)
+            .merge(with: notifications.publisher(for: .NSSystemClockDidChange),
+                   NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification))
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.panelState.refreshClock() }
+            .store(in: &cancellables)
+        studioDrop.wake.tone = panelState.tone
+        panelState.$preferences.combineLatest(panelState.$localHour)
+            .map { preferences, hour in preferences.resolvedAppearance(at: hour) }
+            .removeDuplicates().dropFirst()
+            .sink { [weak self] tone in
+                guard let self else { return }
+                studioDrop.wake.tone = tone
+                if panelState.modern, panelState.isPresented, !panelState.reducesMotion, !surfaceMotion.isAnimating {
+                    let crossfade = CATransition()
+                    crossfade.type = .fade
+                    crossfade.duration = 0.18
+                    crossfade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    panel.contentView?.layer?.add(crossfade, forKey: "studio.tone")
+                }
+                panel.appearance = NSAppearance(named: tone == .dark ? .darkAqua : .aqua)
+            }.store(in: &cancellables)
         panelState.$preferences.dropFirst().sink { [weak self] preferences in
             guard let self else { return }
-            panel.appearance = NSAppearance(named: preferences.appearance == .dark ? .darkAqua : .aqua)
-            guard preferences.reduceMotion else { return }
+            if preferences.edition != panelState.preferences.edition && preferences.edition == .classic {
+                panelState.draftCursor.releaseDocument()
+            }
+            if preferences.edition != panelState.preferences.edition ||
+                preferences.placement != panelState.preferences.placement {
+                queueLayout(restyle: true)
+            }
+            if preferences.reduceMotion != panelState.preferences.reduceMotion {
+                DispatchQueue.main.async { [weak self] in self?.onLayoutChange?() }
+            }
+            if retraction != nil && (preferences.reduceMotion || preferences.edition != panelState.preferences.edition) {
+                finishRetraction()
+                return
+            }
+            // Published preferences are delivered before assignment. Other
+            // preference changes are laid out together after assignment.
+            guard preferences.reduceMotion, !panelState.preferences.reduceMotion else { return }
             resizePanel(expanded: panelState.isExpanded, animated: false)
             panel.alphaValue = 1
             surfaceMotion.finish()
@@ -182,6 +365,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
                 guard let self else { return }
                 panelState.objectWillChange.send()
                 if panelState.reducesMotion {
+                    if retraction != nil { finishRetraction(); return }
                     resizePanel(expanded: panelState.isExpanded, animated: false)
                     panel.alphaValue = 1
                     surfaceMotion.finish()
@@ -1820,7 +2004,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         shelfPreviousExpansion = panelState.isExpanded
         shelfPreviousPreview = panelState.fileShelfPreview
         panelState.fileShelfPreview = true
-        panelState.expand()
+        if !panelState.modern { panelState.expand() }
     }
     func finishFileShelfPreview(cancelled: Bool, close: Bool) {
         if cancelled {
@@ -1848,25 +2032,39 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }
 
         let metrics = ScreenLocator.metrics(for: screen)
+        let retreat = retraction == nil ? nil : surfaceMotion.snapshot()
+        let retreatFrame = retraction == nil ? nil : panel.frame
+        if retraction != nil { finishRetraction(reopening: true) }
         frameAnimationTimer?.invalidate()
         frameAnimationTimer = nil
         panelState.libraryResize = nil
         currentMetrics = metrics
-        surfaceMotion.collapsedSize = CGSize(width: PanelGeometry.notchWidth(for: metrics), height: PanelGeometry.notchHeight(for: metrics))
+        displayID = ScreenLocator.identifier(for: screen)
+        modernFrameTarget = nil
         expansionChangesAnimated = false
         panelState.fileShelfPreview = false
-        panelState.resetForPresentation()
+        panelState.resetForPresentation(entry: panelState.modern ? studioDrop.entry : nil)
         panelState.update(metrics: metrics)
         expansionChangesAnimated = true
 
         // Transfer the current presentation before removing the outgoing surface.
         // Reopening during dismissal never restarts at the collapsed endpoint.
-        let finalFrame = PanelGeometry.panelFrame(for: metrics, expanded: panelState.isExpanded)
-        let returningFrame = closingVisual?.frame
+        configureSurface(metrics)
+        let finalFrame = targetFrame(metrics, expanded: panelState.isExpanded)
+        modernFrameTarget = panelState.modern ? finalFrame : nil
+        panelState.setViewport(finalFrame.size)
+        let returningFrame = retreatFrame ?? closingVisual?.frame
         let sameAnchor = returningFrame.map {
             abs($0.midX - finalFrame.midX) < 0.5 && abs($0.maxY - finalFrame.maxY) < 0.5
         } ?? false
-        let returningSurface = sameAnchor ? closingMotion?.snapshot() : nil
+        let wake = studioDrop.wake.take(at: finalFrame)
+        let wakingSurface: PanelSurfaceMotion.Snapshot? = wake.map {
+            $0.handoff?.headerHeight = panelState.capHeight
+            $0.handoff?.landsOnMark = panelState.selectedTab == .inspiration
+            return .init(size: $0.size, radius: $0.radius, contentOpacity: 0, shoulder: $0.shoulder,
+                         unfold: 0, handoff: $0.handoff)
+        }
+        let returningSurface = (sameAnchor ? retreat ?? closingMotion?.snapshot() : nil) ?? wakingSurface
 #if DEBUG
         debugReopenSurface = returningSurface?.size
 #endif
@@ -1876,7 +2074,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         surfaceMotion.finish()
         panel.alphaValue = 1
         panel.setFrame(!panelState.reducesMotion && sameAnchor ? returningFrame! : finalFrame, display: true)
-        panel.appearance = NSAppearance(named: panelState.preferences.appearance == .dark ? .darkAqua : .aqua)
+        panel.appearance = NSAppearance(named: panelState.tone == .dark ? .darkAqua : .aqua)
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.contentView?.displayIfNeeded()
         if !panelState.reducesMotion {
@@ -1884,7 +2082,15 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }
         panel.orderFrontRegardless()
         surfaceMotion.attachShadow(panel.surfaceShadowView)
+        studioDrop.dismiss()
         panelState.setPresented(true)
+        if panelState.modern, !fileDragActive {
+            if panelState.selectedTab != .prompts { promptModel?.prepareFirstScreen() }
+            if panelState.selectedTab != .inspirationLibrary, inspirationLibraryViewModel.screen == .list,
+               inspirationLibraryViewModel.items.isEmpty, !inspirationLibraryViewModel.isInitialLoading {
+                inspirationLibraryViewModel.activate()
+            }
+        }
         if !fileDragActive { panel.makeKey(); completeTabSelection(panelState.selectedTab) }
         if !panelState.reducesMotion {
             // Commit the starting surface after route/focus updates, before its
@@ -1911,39 +2117,96 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         chatModel?.cancelAuthorization()
         guard !clipboardViewModel.confirmingClear, !clipboardViewModel.isClearing else { return false }
         guard promptModel?.flushEdit() != false else { return false }
-        if promptModel?.detailID != nil { return promptModel?.closeEditor() ?? true }
+        if promptModel?.isEditorOpen == true, !panelState.modern { return promptModel?.closeEditor() ?? true }
         return true
     }
 
     func dismiss() {
         // Directory selection preserves the route, scroll position and expanded size.
-        guard !suspendedForDirectorySelection else { return }
-        guard prepareForDismissal() else { return }
+        guard !suspendedForDirectorySelection, retraction == nil, prepareForDismissal() else { return }
         let preservingEditor = panelState.fileShelfPreview
+        modernFrameTarget = nil
+        dragStart = nil
+        pullStart = nil
         settingsModel?.recordingShortcut = false
         promptModel?.panelDismissed()
-        panelState.fileShelfPreview = false
         focusEventGeneration &+= 1
         restoringSystemFocus = false
         frameAnimationTimer?.invalidate()
         frameAnimationTimer = nil
-        appearanceReveal?.removeFromSuperview(); appearanceReveal = nil
-        animateDismissalVisual()
-        surfaceMotion.finish()
+        panel.settleSurface()
+        appearanceReveal?.removeFromSuperview()
+        appearanceReveal = nil
         detailTransitionInProgress = false
-        if !preservingEditor {
-            inspirationLibraryViewModel.resetForPanelDismissal()
-            globalSearchViewModel.resetForPanelDismissal()
+        if panelState.modern && panel.isVisible && !panelState.reducesMotion {
+            // Rendering a glass-backed NSHostingView to an NSBitmapImageRep
+            // loses compositor-only layers. Keep the original surface alive
+            // for the spring, but immediately release mouse and keyboard.
+            let current = surfaceMotion.snapshot()
+#if DEBUG
+            debugCloseSurface = current.size
+#endif
+            retraction = StudioRetraction(preserveEditor: preservingEditor)
+            panel.ignoresMouseEvents = true
+            panel.setAccessibilityHidden(true)
+            panelState.setPresented(false)
+            if panel.isKeyWindow { panel.resignKey() }
+            surfaceMotion.prepare(from: current)
+            surfaceMotion.attachShadow(panel.surfaceShadowView)
+            if panelState.anchor == .notch {
+                studioDrop.wake.beginFold(from: panel.frame) { [weak self] destination in
+                    guard let self, retraction != nil else { return }
+                    destination?.handoff?.headerHeight = panelState.capHeight
+                    destination?.handoff?.landsOnMark = panelState.selectedTab == .inspiration && !panelState.isSettingsOpen
+                    animateRetraction(to: destination)
+                }
+            }
+            animateRetraction(to: nil)
+        } else {
+            if !panelState.modern { animateDismissalVisual() }
+            panel.orderOut(nil)
+            surfaceMotion.finish()
+            panelState.setPresented(false)
+            resetDismissedRoute(preservingEditor: preservingEditor)
         }
-        panel.orderOut(nil)
-        panelState.setPresented(false)
-        expansionChangesAnimated = false
-        panelState.resetForPresentation()
-        expansionChangesAnimated = true
         logger.debug("Panel dismissed")
     }
 
+    private func animateRetraction(to wake: StudioWake.Geometry?) {
+        let landing = wake.map { PanelSurfaceMotion.Snapshot(size: $0.size, radius: $0.radius, contentOpacity: 0,
+                                                              shoulder: $0.shoulder, unfold: 0, handoff: $0.handoff) }
+        surfaceMotion.animate(opening: false, to: panel.frame.size, landing: landing) { [weak self] in
+            self?.finishRetraction()
+        }
+    }
+
+    private func finishRetraction(reopening: Bool = false) {
+        guard let pending = retraction else { return }
+        retraction = nil
+        studioDrop.wake.finishFold(reopening: reopening)
+        if !reopening { panel.orderOut(nil) }
+        surfaceMotion.finish()
+        panel.ignoresMouseEvents = false
+        panel.setAccessibilityHidden(false)
+        resetDismissedRoute(preservingEditor: pending.preserveEditor)
+    }
+
+    private func resetDismissedRoute(preservingEditor: Bool) {
+        if !preservingEditor {
+            if panelState.modern && promptModel?.isEditorOpen == true { _ = promptModel?.closeEditor() }
+            inspirationLibraryViewModel.resetForPanelDismissal()
+            globalSearchViewModel.resetForPanelDismissal()
+        }
+        studioDrop.dismiss()
+        expansionChangesAnimated = false
+        panelState.fileShelfPreview = false
+        panelState.resetForPresentation()
+        expansionChangesAnimated = true
+    }
+
     func close() {
+        if retraction != nil { finishRetraction() }
+        studioDrop.stop()
         expansionUpdateGeneration &+= 1
         panelState.setPresented(false)
         settingsModel?.recordingShortcut = false
@@ -1960,11 +2223,12 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        if panelState.showsKeyboardHints { panelState.showsKeyboardHints = false }
         if notification.object as? NSWindow === panel, !panel.isKeyWindow, settingsModel?.recordingShortcut == true {
             settingsModel?.recordingShortcut = false
             settingsModel?.feedback = "录制已取消：键盘焦点离开了萌生。若组合被系统接收，请重新录制其他组合，例如 ⌃⌥K。"
         }
-        guard notification.object as? NSWindow === panel,
+        guard notification.object as? NSWindow === panel, panelState.isPresented, retraction == nil,
               panel.isVisible, !panel.isKeyWindow, systemInteractionDepth == 0, !fileDragActive,
               !restoringSystemFocus, settingsModel?.maintaining != true else { return }
 #if DEBUG
@@ -1975,7 +2239,8 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             // A queued resign is obsolete once focus returned or a system operation started.
             guard let self, focusEventGeneration == expected,
                   panel.isVisible, !panel.isKeyWindow, systemInteractionDepth == 0, !fileDragActive,
-                  !restoringSystemFocus, settingsModel?.maintaining != true else { return }
+                  !restoringSystemFocus, settingsModel?.maintaining != true,
+                  !(panelState.modern && (panelState.pinned || panelState.isParked)) else { return }
             self.onRequestHide?()
         }
     }
@@ -1986,11 +2251,36 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         finishSystemFocusRestorationIfKey()
     }
 
-    func setSystemInteraction(_ active: Bool) {
+    // A system service may transfer focus to its own application. Suppress
+    // auto-hide while the picker is open, without reactivating Bloom when
+    // the user has chosen a receiver.
+    fileprivate func presentShare(_ text: String, from anchor: NSView) {
+        guard panelState.modern, !isParked, panel.isVisible, anchor.window === panel,
+              sharePicker == nil, systemInteractionDepth == 0 else { return }
+        let picker = NSSharingServicePicker(items: [text])
+        picker.delegate = self
+        sharePicker = picker
+        setSystemInteraction(true)
+        picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    nonisolated func sharingServicePicker(_ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?) {
+        let finished = ObjectIdentifier(sharingServicePicker)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let picker = self.sharePicker, ObjectIdentifier(picker) == finished else { return }
+            self.sharePicker = nil
+            self.setSystemInteraction(false, restoreFocus: false)
+            if !self.panel.isKeyWindow {
+                self.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: self.panel))
+            }
+        }
+    }
+
+    func setSystemInteraction(_ active: Bool, restoreFocus: Bool = true) {
         guard active || systemInteractionDepth > 0 else { return }
         focusEventGeneration &+= 1
         systemInteractionDepth = max(0, systemInteractionDepth + (active ? 1 : -1))
-        guard systemInteractionDepth == 0, !suspendedForDirectorySelection, panel.isVisible else { return }
+        guard restoreFocus, systemInteractionDepth == 0, !suspendedForDirectorySelection, panel.isVisible else { return }
         restoringSystemFocus = true
         let expected = focusEventGeneration
         // Let the system dialog unwind first. Releasing the guard before making key
@@ -2018,6 +2308,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         guard active != suspendedForDirectorySelection else { return }
         suspendedForDirectorySelection = active
         if active {
+            if retraction != nil { finishRetraction() }
             restoreAfterDirectorySelection = panel.isVisible
             frameAnimationTimer?.invalidate()
             frameAnimationTimer = nil
@@ -2044,6 +2335,8 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             defer: false
         )
         panel.isFloatingPanel = true
+        panel.isStrip = { [weak self] in self?.isParked == true }
+        panel.onPark = { [weak self] in self?.park() ?? false }
         panel.onSettingsKey = { [weak self] event in self?.handleSettingsKey(event) ?? false }
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -2060,28 +2353,61 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         panel.animationBehavior = .none
         panel.delegate = self
         panel.acceptsMouseMovedEvents = true
+        panel.onCommandHeld = { [weak self] held in
+            guard let self, panelState.modern, panelState.showsKeyboardHints != held else { return }
+            panelState.showsKeyboardHints = held
+        }
         panel.onKeyboardInteraction = { [weak self] in self?.panelState.useKeyboardNavigation() }
         panel.onPointerInteraction = { [weak self] in self?.panelState.usePointerNavigation() }
-        panel.appearance = NSAppearance(named: panelState.preferences.appearance == .dark ? .darkAqua : .aqua)
+        panel.appearance = NSAppearance(named: panelState.tone == .dark ? .darkAqua : .aqua)
         panel.onEscape = { [weak self] in
             guard let self else { return }
             if panelState.fileShelfPreview { onRequestHide?(); return }
+            if panelState.insertion != nil {
+                panelState.finishInsertion()
+                inspirationViewModel.requestInputFocus()
+                return
+            }
             if promptModel?.editingID != nil { promptModel?.cancelEdit(); return }
-            if promptModel?.detailID != nil, !panelState.isSettingsOpen {
+            if promptModel?.isEditorOpen == true, !panelState.isSettingsOpen {
                 _ = promptModel?.returnFromDetail(); return
             }
             if panelState.isSettingsOpen {
                 closeSettings()
             } else if isInspirationDetailVisible {
                 returnFromInspirationDetail()
+            } else if panelState.modern && panelState.selectedTab == .globalSearch && !globalSearchViewModel.query.isEmpty {
+                globalSearchViewModel.query = ""
+                globalSearchViewModel.requestInputFocus()
+            } else if panelState.modern && panelState.selectedTab == .globalSearch, let origin = panelState.searchOrigin {
+                requestSelectTab(origin)
             } else {
                 onRequestHide?()
             }
         }
         panel.onSaveInspiration = { [weak self] in
+            guard self?.panelState.insertion == nil else { return }
             self?.inspirationViewModel.save()
         }
-        panel.onDiscuss = { [weak self] in self?.inspirationViewModel.discuss() }
+        panelState.onDraftQuote = { [weak self] text in
+            guard let self, panelState.modern, !panelState.draftCursor.composing else { return }
+            requestSelectTab(.chat) { [weak self] in
+                guard let self, let chatModel else { return }
+                panelState.assistantRoute = .conversation
+                if !chatModel.stageQuote(text) {
+                    chatModel.feedback = "暂时无法引用，原文还在速记里。请稍后再试。"
+                }
+            }
+        }
+        panel.onDiscuss = { [weak self] in
+            guard let self, panelState.insertion == nil else { return }
+            if panelState.modern {
+                guard inspirationViewModel.canSave else { return }
+                let cursor = panelState.draftCursor
+                if let quote = cursor.selectedText { panelState.onDraftQuote?(quote) }
+                else if !cursor.hasSelection { panelState.onDraftQuote?(inspirationViewModel.text) }
+            } else { inspirationViewModel.discuss() }
+        }
         panel.isChatActive = { [weak self] in
             self?.panelState.selectedTab == .chat && self?.panelState.fileShelfPreview == false && self?.panelState.isSettingsOpen == false
         }
@@ -2095,11 +2421,11 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }
         panel.onExpand = { [weak self] in self?.panelState.expand() }
         panel.onCollapse = { [weak self] in
-            guard self?.panelState.fileShelfPreview == true || self?.promptModel?.detailID == nil else { return }
+            guard self?.panelState.fileShelfPreview == true || self?.promptModel?.isEditorOpen != true else { return }
             self?.panelState.collapse()
         }
         panel.isClipboardActive = { [weak self] in
-            (self?.panelState.selectedTab == .clipboard || (self?.panelState.selectedTab == .prompts && self?.promptModel?.editingID == nil && self?.promptModel?.detailID == nil))
+            (self?.panelState.selectedTab == .clipboard || (self?.panelState.selectedTab == .prompts && self?.promptModel?.editingID == nil && self?.promptModel?.isEditorOpen != true))
                 && self?.panelState.fileShelfPreview == false && self?.panelState.isSettingsOpen == false && self?.clipboardViewModel.confirmingClear == false
         }
         panel.isInspirationActive = { [weak self] in
@@ -2130,6 +2456,24 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }
         panel.onSelectGlobalSearch = { [weak self] in
             self?.requestSelectTab(.globalSearch)
+        }
+        panel.onLauncher = { [weak self] in
+            guard let self, panelState.modern else { return false }
+            openLauncher()
+            return true
+        }
+        panelState.onLaunch = { [weak self] destination in
+            guard let self, panelState.selectedTab == .globalSearch, !isInspirationDetailVisible,
+                  !panelState.isSettingsOpen, !panelState.fileShelfPreview else { return }
+            switch destination.target {
+            case let .tool(slot):
+                if let tab = PanelTab(rawValue: slot.rawValue) { requestSelectTab(tab) }
+            case .tasks:
+                openAssistantTasks()
+            case let .settings(section):
+                openSettings()
+                if panelState.isSettingsOpen { panelState.settingsSection = section }
+            }
         }
         panel.onSettings = { [weak self] in self?.toggleSettings() }
         panel.onSelectSlot = { [weak self] index in
@@ -2178,10 +2522,18 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             self?.inspirationLibraryViewModel.undoDeletion()
         }
         panel.onMoveSearchSelection = { [weak self] offset in
-            self?.globalSearchViewModel.moveSelection(by: offset)
+            guard let self else { return }
+            let destinations = searchDestinations
+            if !destinations.isEmpty {
+                panelState.moveLauncher(offset, count: destinations.count)
+            } else { globalSearchViewModel.moveSelection(by: offset) }
         }
         panel.onActivateSearchSelection = { [weak self] in
-            self?.globalSearchViewModel.activateSelected()
+            guard let self else { return }
+            let destinations = searchDestinations
+            if destinations.indices.contains(panelState.launchIndex) {
+                panelState.onLaunch?(destinations[panelState.launchIndex])
+            } else { globalSearchViewModel.activateSelected() }
         }
         panel.onCopySearchSelection = { [weak self] in
             self?.globalSearchViewModel.copySelectedWithoutCollapsing() ?? false
@@ -2189,6 +2541,15 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         panel.onQuit = { NSApp.terminate(nil) }
 
         let materialView = PanelMaterialView(frame: .zero)
+        materialView.studioDrop = studioDrop
+        materialView.reservedCamera = { [weak self] in
+            guard let self, panelState.anchor == .notch else { return 0 }
+            return panelState.notchWidth
+        }
+        materialView.headerHeight = { [weak self] in
+            guard let self, panelState.modern, panelState.isPresented else { return 0 }
+            return panelState.isParked ? panelState.stripSize.height : panelState.capHeight
+        }
 
         let hostingView = NSHostingView(
             rootView: PanelRootView(
@@ -2215,11 +2576,18 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
                 chatModel: chatModel,
                 assistantModel: assistantModel,
                 onHandInspiration: { [weak self] item in
-                    guard let self, self.showChat() else { return }
-                    self.panelState.assistantRoute = .conversation
-                    self.chatModel?.addAttachments([.init(kind: .inspiration, reference: String(item.id), title: item.title)])
-                    self.chatModel?.focus()
+                    // Leaving a detail can wait for an asynchronous save. Attach
+                    // only after that transition succeeds, using the saved title.
+                    self?.requestSelectTab(.chat) { [weak self] in
+                        guard let self else { return }
+                        panelState.assistantRoute = .conversation
+                        let saved = inspirationLibraryViewModel.detailInspiration
+                        let title = saved?.id == item.id ? saved?.title ?? item.title : item.title
+                        chatModel?.addAttachments([.init(kind: .inspiration, reference: String(item.id), title: title)])
+                        chatModel?.focus()
+                    }
                 },
+                onCopyNote: { [weak self] in self?.onCopyNote($0) ?? false },
                 fileShelfModel: fileShelfModel,
                 fileShelfDrag: fileShelfDrag,
                 onChatCopy: { [weak self] in self?.onChatCopy($0) ?? false }
@@ -2236,7 +2604,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             hostingView.bottomAnchor.constraint(equalTo: materialView.bottomAnchor)
         ])
 
-        panel.contentView = materialView
+        panel.contentView = PanelCanvas(materialView)
         return panel
     }
 
@@ -2265,6 +2633,20 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             return ![UInt16(kVK_Tab), UInt16(kVK_Return), UInt16(kVK_Space)].contains(event.keyCode)
         }
         if panelState.fileShelfPreview || (!panelState.isSettingsOpen && panelState.selectedTab == .fileShelf) {
+            if panelState.modern, let shelf = fileShelfModel, shelf.inspection != nil {
+                if event.keyCode == UInt16(kVK_Escape) || event.keyCode == UInt16(kVK_Space) {
+                    if !event.isARepeat { shelf.endInspection() }
+                    return true
+                }
+                if event.keyCode == UInt16(kVK_LeftArrow) || event.keyCode == UInt16(kVK_RightArrow) {
+                    shelf.stepInspection(forward: event.keyCode == UInt16(kVK_RightArrow))
+                    return true
+                }
+                // The collection remains mounted under Quick Look. Don't send
+                // destructive or open commands to the invisible selection.
+                if [kVK_Delete, kVK_ForwardDelete, kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) { return true }
+                return false
+            }
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "a" { fileShelfModel?.selectAll(); return true }
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "z" { Task { await fileShelfModel?.undo() }; return true }
             if event.keyCode == UInt16(kVK_Delete) || event.keyCode == UInt16(kVK_ForwardDelete) { Task { await fileShelfModel?.removeSelection() }; return true }
@@ -2306,6 +2688,72 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         return true
     }
 
+    var isParked: Bool { panelState.modern && panelState.isParked && !panelState.fileShelfPreview }
+
+    @discardableResult
+    private func park() -> Bool {
+        guard panelState.isPresented, panelState.canPark, !panelState.isParked,
+              !fileDragActive, systemInteractionDepth == 0, !detailTransitionInProgress,
+              !clipboardViewModel.confirmingClear, !clipboardViewModel.isClearing,
+              fileShelfModel?.busy != true, fileShelfModel?.confirmingClear != true,
+              chatModel?.confirmingDelete != true, chatModel?.authorizing != true,
+              (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+              promptModel?.flushEdit() != false else { return false }
+        if panelState.insertion != nil { panelState.insertion = nil }
+        panelState.isParked = true
+        startStripMotion()
+        panelState.showsKeyboardHints = false
+        panel.makeFirstResponder(nil)
+        if panel.isKeyWindow { panel.resignKey() }
+        return true
+    }
+
+    // Subscribe to the display in this input event. Resigning a TextKit
+    // editor and processing the resulting updates can otherwise cost several
+    // refreshes before the first movement. queueLayout coalesces to this target.
+    private func startStripMotion() {
+        guard panelState.modern, panelState.isPresented, expansionChangesAnimated,
+              !suspendedForDirectorySelection, pullStart == nil, !needsRestyle else { return }
+        resizePanel(expanded: panelState.isExpanded, animated: true)
+    }
+
+    private func restoreWorkspace() {
+        guard isParked else { return }
+        if let onRequestResume { onRequestResume() } else { resumeFromStrip() }
+    }
+
+    func resumeFromStrip() {
+        guard isParked else { return }
+        panelState.isParked = false
+        startStripMotion()
+        if panel.isVisible { panel.makeKey() }
+        // Restore focus without resetting search scopes, assistant routes or scroll positions.
+        switch panelState.selectedTab {
+        case .inspiration: inspirationViewModel.requestInputFocus()
+        case .inspirationLibrary: inspirationLibraryViewModel.requestListFocus()
+        case .globalSearch: globalSearchViewModel.requestInputFocus()
+        case .clipboard: clipboardViewModel.requestListFocus()
+        case .prompts: promptModel?.requestFocus()
+        case .chat: chatModel?.focus()
+        case .fileShelf: break
+        }
+    }
+
+    private var searchDestinations: [PanelDestination] {
+        guard panelState.modern, globalSearchViewModel.scope == .all,
+              globalSearchViewModel.snapshot.isEmpty else { return [] }
+        return PanelDestination.matching(globalSearchViewModel.query, order: panelState.preferences.order)
+    }
+
+    func openLauncher() {
+        requestSelectTab(.globalSearch)
+        if panelState.selectedTab == .globalSearch && !panelState.isSettingsOpen && !isInspirationDetailVisible {
+            globalSearchViewModel.query = ""
+            panelState.launchIndex = 0
+            globalSearchViewModel.requestInputFocus()
+        }
+    }
+
     @discardableResult
     func openAssistantTasks() -> Bool {
         guard showChat() else { return false }
@@ -2325,15 +2773,20 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         return selected
     }
 
-    private func requestSelectTab(_ tab: PanelTab) {
+    private func requestSelectTab(_ tab: PanelTab, onArrival: (() -> Void)? = nil) {
+        if isParked { restoreWorkspace() }
         guard !fileDragActive, fileShelfModel?.busy != true, fileShelfModel?.confirmingClear != true else { return }
-        if panelState.fileShelfPreview && tab == panelState.selectedTab { panelState.fileShelfPreview = false; return }
+        if panelState.fileShelfPreview && tab == panelState.selectedTab {
+            panelState.fileShelfPreview = false
+            onArrival?()
+            return
+        }
         guard settingsModel?.allowLeavingPrompt() != false, chatModel?.canLeaveChat() != false else { return }
         guard chatModel?.confirmingDelete != true else { return }
         if tab != panelState.selectedTab { chatModel?.cancelAuthorization() }
         guard !clipboardViewModel.confirmingClear, !clipboardViewModel.isClearing else { return }
         guard promptModel?.flushEdit() != false else { return }
-        if tab != .prompts, promptModel?.detailID != nil { _ = promptModel?.closeEditor() }
+        if tab != .prompts, promptModel?.isEditorOpen == true { _ = promptModel?.closeEditor() }
         if panelState.selectedTab == .prompts, tab != .prompts { promptModel?.panelDismissed() }
         guard settingsModel?.maintaining != true else { return }
         guard !detailTransitionInProgress else { return }
@@ -2342,8 +2795,8 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
 
         if isInspirationDetailVisible {
             if panelState.selectedTab == tab {
-                if tab == .globalSearch {
-                    returnFromInspirationDetail()
+                if panelState.modern || tab == .globalSearch {
+                    returnFromInspirationDetail(onArrival: onArrival)
                 } else {
                     inspirationLibraryViewModel.activate()
                 }
@@ -2354,8 +2807,9 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
                 [weak self] succeeded in
                 guard let self else { return }
                 detailTransitionInProgress = false
-                guard succeeded else { return }
+                guard succeeded, panelState.isPresented else { return }
                 completeTabSelection(tab)
+                onArrival?()
             }
             return
         }
@@ -2368,19 +2822,25 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             case .clipboard:
                 clipboardViewModel.requestListFocus()
             case .prompts:
+                if panelState.modern, promptModel?.isEditorOpen == true {
+                    guard promptModel?.closeEditor() != false else { return }
+                }
                 promptModel?.activate()
             case .chat:
-                panelState.expand()
+                if panelState.modern { panelState.assistantRoute = .conversation }
+                else { panelState.expand() }
                 chatModel?.focus()
             case .inspirationLibrary:
                 activateInspirationLibraryForCurrentRoute()
             case .globalSearch:
-                panelState.expand()
+                if !panelState.modern { panelState.expand() }
                 globalSearchViewModel.activate()
             }
+            onArrival?()
             return
         }
         completeTabSelection(tab)
+        onArrival?()
     }
 
     private func completeTabSelection(_ tab: PanelTab) {
@@ -2436,7 +2896,10 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             return
         }
         panelState.beginInspirationDetail(from: .inspirationLibrary)
-        if !inspirationLibraryViewModel.open(identifier: identifier) {
+        // Recents may be outside the current filter or still loading. Use
+        // direct-ID lookup as in search, retaining the library origin.
+        if !inspirationLibraryViewModel.open(identifier: identifier),
+           !(panelState.modern && inspirationLibraryViewModel.openFromSearch(identifier: identifier)) {
             panelState.finishInspirationDetail()
         }
     }
@@ -2473,7 +2936,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }
     }
 
-    private func returnFromInspirationDetail() {
+    private func returnFromInspirationDetail(onArrival: (() -> Void)? = nil) {
         guard let origin = panelState.inspirationDetailOrigin,
               isInspirationDetailVisible,
               !detailTransitionInProgress else {
@@ -2492,6 +2955,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
                 globalSearchViewModel.refresh(preferredID: resultID)
                 globalSearchViewModel.requestInputFocus()
             }
+            if panelState.isPresented { onArrival?() }
         }
     }
 
@@ -2531,15 +2995,206 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         }
     }
 
+    /// Coalesce changes from a single selection (route, expansion, detail,
+    /// settings) after @Published has finished assigning all of them.
+    private func observePanelLayout() {
+        settingsModel?.$showingOnboarding.removeDuplicates().sink { [weak self] intro in
+            self?.panelState.showingIntro = intro
+        }.store(in: &cancellables)
+        panelState.$isParked.combineLatest(panelState.$fileShelfPreview)
+            .map { $0 && !$1 }.removeDuplicates().dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.onStripChange?() }
+            .store(in: &cancellables)
+        panelState.onPull = { [weak self] delta, finished in self?.followPull(delta, finished: finished) }
+        panelState.onPark = { [weak self] in self?.park() }
+        panelState.onRestore = { [weak self] in self?.restoreWorkspace() }
+        panelState.onDragWindow = { [weak self] in self?.moveFloatingPanel($0) }
+        panelState.onOpenTasks = { [weak self] in _ = self?.openAssistantTasks() }
+        panelState.onDismissPanel = { [weak self] in self?.onRequestHide?() }
+        Publishers.MergeMany([
+            panelState.$isParked.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            panelState.$fileShelfPreview.removeDuplicates().map { _ in () }.eraseToAnyPublisher()
+        ]).sink { [weak self] in
+            guard let self, panelState.modern else { return }
+            queueLayout()
+        }.store(in: &cancellables)
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, panelState.isPresented,
+                      let screen = NSScreen.screens.first(where: { ScreenLocator.identifier(for: $0) == self.displayID })
+                        ?? ScreenLocator.screenUnderMouse() else { return }
+                displayID = ScreenLocator.identifier(for: screen)
+                currentMetrics = ScreenLocator.metrics(for: screen)
+                queueLayout(restyle: true)
+            }.store(in: &cancellables)
+    }
+
+    private func queueLayout(restyle: Bool = false) {
+        needsRestyle = needsRestyle || restyle
+        guard !layoutQueued, (panelState.isPresented && expansionChangesAnimated) || restyle else { return }
+        layoutQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            layoutQueued = false
+            let change = needsRestyle
+            needsRestyle = false
+            if change { onLayoutChange?() }
+            guard let metrics = currentMetrics, panelState.isPresented, !suspendedForDirectorySelection else { return }
+            if change {
+                pullStart = nil
+                studioDrop.dismiss()
+                panelState.update(metrics: metrics)
+                if !panelState.modern { panelState.pinned = false }
+                dragStart = nil
+                surfaceMotion.finish()
+                configureSurface(metrics)
+                modernFrameTarget = nil
+            }
+            let target = targetFrame(metrics, expanded: panelState.isExpanded)
+            if !change, pullStart != nil || modernFrameTarget == target { return }
+            resizePanel(expanded: panelState.isExpanded, animated: !change)
+        }
+    }
+
+    private func layout(_ metrics: ScreenMetrics, expanded: Bool) -> PanelLayout {
+        let center = displayID.flatMap { floatingPositions[$0]?.topCenter(in: metrics.frame) }
+        return panelState.layout(for: metrics, expanded: expanded, topCenter: center)
+    }
+
+    private func targetFrame(_ metrics: ScreenMetrics, expanded: Bool) -> CGRect {
+        panelState.modern ? layout(metrics, expanded: expanded).frame
+            : PanelGeometry.panelFrame(for: metrics, expanded: expanded)
+    }
+
+    private func configureSurface(_ metrics: ScreenMetrics) {
+        let layout = layout(metrics, expanded: panelState.isExpanded)
+        panelState.updateLayout(layout)
+        let style: PanelOutline.Style
+        if panelState.modern {
+            switch layout.anchor {
+            case .notch: style = .attached
+            case .island: style = .island
+            case .floating: style = .floating
+            }
+            panelState.prepareStrip(PanelLayout(metrics: metrics, placement: panelState.preferences.placement,
+                                               scene: .toolStrip, expanded: panelState.isExpanded).frame.size)
+            surfaceMotion.collapsedSize = layout.originSize
+        } else {
+            style = .classic
+            surfaceMotion.collapsedSize = CGSize(width: PanelGeometry.notchWidth(for: metrics),
+                                                  height: PanelGeometry.notchHeight(for: metrics))
+        }
+        panel.outlineStyle = style
+    }
+
+    /// While held, the bottom edge follows the mouse. Route, focus and
+    /// persistence only change on release, including a cancelled gesture.
+    private func followPull(_ delta: CGSize, finished: Bool) {
+        guard panelState.modern, panelState.isPresented, let metrics = currentMetrics,
+              !panelState.fileShelfPreview, !fileDragActive, !suspendedForDirectorySelection,
+              systemInteractionDepth == 0, !clipboardViewModel.confirmingClear, fileShelfModel?.confirmingClear != true else {
+            if pullStart != nil { pullStart = nil; queueLayout() }
+            return
+        }
+
+        if finished {
+            pullStart = nil
+            panelState.finishPull(delta)
+            // Route changes are coalesced, including the spring back to the
+            // exact starting size if no threshold was crossed.
+            queueLayout()
+            return
+        }
+        guard !panelState.reducesMotion else { return }
+        let expanded = panelState.isExpanded
+        let parked = isParked
+        if pullStart == nil {
+            guard abs(delta.height) > 2, abs(delta.height) > abs(delta.width) else { return }
+            frameAnimationTimer?.invalidate()
+            frameAnimationTimer = nil
+            if surfaceMotion.isAnimating { surfaceMotion.finish() }
+            pullStart = panel.visibleSurface
+            alignedPull = nil
+            modernFrameTarget = nil
+        }
+        // One detent per crossing. Small shakes on the threshold are not
+        // new gestures and a cancelled drag never changes a route.
+        if abs(delta.height) < 12 { alignedPull = nil }
+        if let action = panelState.pullAction(delta), action != alignedPull {
+            alignedPull = action
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        guard let initial = pullStart else { return }
+        let up = delta.height < 0
+        let folding = parked || (up && !expanded && panelState.canPark)
+        let center = displayID.flatMap { floatingPositions[$0]?.topCenter(in: metrics.frame) }
+        let target: CGRect
+        if parked || (up && expanded) || (!up && !expanded) {
+            target = PanelLayout(metrics: metrics, placement: panelState.preferences.placement,
+                                 scene: .collection, expanded: parked ? expanded : !up, floatingTopCenter: center).frame
+        } else if folding {
+            target = PanelLayout(metrics: metrics, placement: panelState.preferences.placement,
+                                 scene: .toolStrip, expanded: false, floatingTopCenter: center).frame
+        } else { target = initial }
+        if panelState.animatingStrip != folding { panelState.animatingStrip = folding }
+        applyStudioFrame(PanelResize.drag(from: initial, to: target, delta: delta.height, strip: folding), toward: target)
+    }
+
+    private func applyStudioFrame(_ frame: CGRect, toward target: CGRect) {
+        guard frame != panel.visibleSurface else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if surfaceMotion.isAnimating {
+            // A reversal of a dismissal already owns a live contour.
+            panel.setFrame(frame, display: false)
+        } else {
+            panel.layoutSurface(frame, toward: target)
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+        CATransaction.commit()
+    }
+
+    private func moveFloatingPanel(_ delta: CGSize?) {
+        guard panelState.modern, panelState.anchor == .floating, let metrics = currentMetrics,
+              let displayID, panelState.isPresented else { return }
+        // Deltas use screen coordinates. Resizing after a drag preserves the
+        // preferred anchor, even when a tall view temporarily needs clamping.
+        if let delta {
+            if dragStart == nil {
+                frameAnimationTimer?.invalidate()
+                frameAnimationTimer = nil
+                surfaceMotion.finish()
+                dragStart = CGPoint(x: panel.visibleSurface.midX, y: panel.visibleSurface.maxY)
+            }
+            let origin = dragStart ?? .zero
+            let current = layout(metrics, expanded: panelState.isExpanded)
+            let position = PanelLayout.clamped(size: current.frame.size,
+                topCenter: CGPoint(x: origin.x + delta.width, y: origin.y + delta.height),
+                in: current.allowedFrame)
+            floatingPositions[displayID] = FloatingPanelPosition(panel: position, display: metrics.frame)
+            modernFrameTarget = position
+            panel.setFrame(position, display: true)
+        } else if dragStart == nil {
+            floatingPositions.removeValue(forKey: displayID)
+            resizePanel(expanded: panelState.isExpanded, animated: true)
+            if isParked { onStripChange?() }
+        } else {
+            dragStart = nil
+            if isParked { onStripChange?() }
+        }
+    }
+
     private var usesLibraryResize: Bool {
         panelState.fileShelfPreview || (!panelState.isSettingsOpen && !isInspirationDetailVisible &&
             (panelState.selectedTab == .clipboard || panelState.selectedTab == .inspirationLibrary ||
-             panelState.selectedTab == .fileShelf || (panelState.selectedTab == .prompts && promptModel?.detailID == nil)))
+             panelState.selectedTab == .fileShelf || (panelState.selectedTab == .prompts && promptModel?.isEditorOpen != true)))
     }
 
     @discardableResult
     private func prepareLibraryResize(expanded: Bool, wasExpanded: Bool) -> Bool {
-        guard usesLibraryResize, panelState.isPresented, !panelState.reducesMotion,
+        guard !panelState.modern, usesLibraryResize, panelState.isPresented, !panelState.reducesMotion,
               let metrics = currentMetrics else { return false }
         let frame = PanelGeometry.panelFrame(for: metrics, expanded: expanded)
         let isShelf = panelState.fileShelfPreview || panelState.selectedTab == .fileShelf
@@ -2554,11 +3209,16 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
 
     private func resizePanel(expanded: Bool, animated: Bool, wasExpanded: Bool? = nil, transitionPrepared: Bool = false) {
         guard let metrics = currentMetrics else { return }
-        let frame = PanelGeometry.panelFrame(for: metrics, expanded: expanded)
+        let frame = targetFrame(metrics, expanded: expanded)
+        let folding = panelState.modern && (isParked || panelState.animatingStrip ||
+            (panelState.stripSize != .zero && panel.visibleSurface.height <= panelState.stripSize.height + 1))
+        modernFrameTarget = panelState.modern ? frame : nil
+        panelState.setViewport(frame.size)
         frameAnimationTimer?.invalidate()
         frameAnimationTimer = nil
 
         guard animated, panel.isVisible, !panelState.reducesMotion else {
+            if panelState.animatingStrip { panelState.animatingStrip = false }
             panelState.libraryResize = nil
             surfaceMotion.finish()
             panel.setFrame(frame, display: true)
@@ -2566,6 +3226,25 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
             return
         }
 
+        if panelState.modern {
+            // Do not let a presentation spring and a frame animation fight
+            // over the mask, e.g. a quick click on minus while opening.
+            if surfaceMotion.isAnimating { surfaceMotion.finish() }
+            if panelState.libraryResize != nil { panelState.libraryResize = nil }
+            guard panel.visibleSurface != frame else {
+                panel.settleSurface()
+                if panelState.animatingStrip { panelState.animatingStrip = false }
+                return
+            }
+            if panelState.animatingStrip != folding { panelState.animatingStrip = folding }
+            if folding {
+                animatePanel(to: frame, duration: isParked ? 0.265 : 0.29,
+                             curve: isParked ? (0.32, 0.31, 0.29, 1) : (0.28, 0.30, 0.33, 1))
+            } else {
+                animatePanel(to: frame, duration: 0.265, curve: (0.25, 0.31, 0.27, 1))
+            }
+            return
+        }
         if surfaceMotion.isAnimating { surfaceMotion.animate(opening: true, to: frame.size) }
         let isLibrary = usesLibraryResize
         if isLibrary {
@@ -2579,33 +3258,46 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     private func animatePanel(to target: NSRect, duration: Double,
                               curve: (Double, Double, Double, Double), fadeIn: Bool = false) {
         frameAnimationTimer?.invalidate()
-        let initial = panel.frame
+        let initial = panel.visibleSurface
         let initialAlpha = panel.alphaValue
+        let modern = panelState.modern
+        let folding = modern && panelState.animatingStrip
         // A resize may interrupt presentation (for example, a file hovering over
         // the notch). Continue its fade instead of freezing a transparent window.
         let restoresOpacity = fadeIn || initialAlpha < 1
+        let paced = modern && !surfaceMotion.isAnimating
+        if paced, !panel.frame.contains(target) {
+            panel.layoutSurface(initial, toward: target)
+        }
+        var timeline = PanelResize.Timeline(duration: duration, refreshRate: panel.screen?.maximumFramesPerSecond ?? 60)
         let start = ProcessInfo.processInfo.systemUptime
-        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                let progress = min(1, (ProcessInfo.processInfo.systemUptime - start) / duration)
-                let eased = Self.cubicProgress(progress, curve: curve)
-                func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
+        let timer = PanelFrameClock(screen: modern ? panel.screen : nil) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            let progress = paced ? timeline.progress(after: elapsed) : min(1, elapsed / duration)
+            let eased = Self.cubicProgress(progress, curve: curve)
+            func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * eased }
+            if modern {
+                let next = PanelResize.frame(from: initial, to: target, progress: eased, strip: folding)
+                self.applyStudioFrame(next, toward: target)
+            } else {
                 self.panel.setFrame(NSRect(x: mix(initial.minX, target.minX), y: mix(initial.minY, target.minY),
                                       width: mix(initial.width, target.width), height: mix(initial.height, target.height)), display: true)
-                if self.panelState.libraryResize != nil { self.panelState.libraryResize?.progress = eased }
-                if restoresOpacity { self.panel.alphaValue = min(1, mix(initialAlpha, 1)) }
-                if progress >= 1 {
-                    timer.invalidate()
-                    self.frameAnimationTimer = nil
+            }
+            if self.panelState.libraryResize != nil { self.panelState.libraryResize?.progress = eased }
+            if restoresOpacity { self.panel.alphaValue = min(1, mix(initialAlpha, 1)) }
+            if progress >= 1 {
+                timer.invalidate()
+                self.frameAnimationTimer = nil
+                if folding { self.panelState.animatingStrip = false }
+                if self.panel.frame != target || self.panel.resizingSurface {
                     self.panel.setFrame(target, display: true)
-                    self.panel.alphaValue = 1
-                    self.panelState.libraryResize = nil
                 }
+                self.panel.alphaValue = 1
+                self.panelState.libraryResize = nil
             }
         }
         frameAnimationTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     private static func cubicProgress(_ progress: Double, curve: (Double, Double, Double, Double)) -> Double {
@@ -2628,6 +3320,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     }
 
     func openSettings() {
+        if isParked { restoreWorkspace() }
 #if DEBUG
         if let onDebugSettingsRequest { onDebugSettingsRequest(); return }
 #endif
@@ -2664,13 +3357,13 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     private func closeSettings() {
         guard settingsModel?.allowLeavingPrompt() != false else { return }
         guard settingsModel?.maintaining != true else { return }
+        if panelState.modern && panelState.showingIntro { settingsModel?.finishOnboarding() }
         panelState.closeSettings()
         if isInspirationDetailVisible { inspirationLibraryViewModel.activate() }
         else { completeTabSelection(panelState.selectedTab) }
     }
 
-    /// Only a noninteractive visual lingers; the real panel is hidden immediately.
-    /// This preserves hot-zone toggling, external focus and all existing dismissal contracts.
+    /// Classic draws a noninteractive copy and hides the original immediately.
     private func animateDismissalVisual() {
         autoreleasepool { makeDismissalVisual() }
     }
@@ -2704,6 +3397,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
         let material = PanelMaterialView(frame: view.bounds)
         material.addSubview(imageView)
         ghost.contentView = material
+        ghost.outlineStyle = panel.outlineStyle
         material.layoutSubtreeIfNeeded()
         ghost.alphaValue = panel.alphaValue
         let motion = material.motion
@@ -2722,10 +3416,116 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate {
     }
 }
 
-/// Native adaptation of the user-selected DynamicNotchKit HTML approximation.
+/// These are the two live layers on either side of the camera. They move
+/// with the outline until the regular toolbar is legible. AppKit never needs
+/// to capture the window or its background.
+@MainActor
+final class PanelCameraHandoff {
+    let mark: CALayer
+    let arrow = CAShapeLayer()
+    private var inset: CGFloat = 0
+    private var centerY: CGFloat = 0
+    private var initialOpacity: CGFloat = 0
+    var headerHeight: CGFloat = 51
+    var landsOnMark = true
+    private var ribbon: (layer: CALayer, top: CGFloat, scale: CGFloat, alpha: Float)?
+
+    func adopt(_ layer: CALayer?, top: CGFloat) {
+        guard let layer else { return }
+        ribbon = (layer, top - layer.position.y, layer.affineTransform().a, layer.opacity)
+    }
+
+    init(mark: CALayer) {
+        self.mark = mark
+        // Stay in front of the hosting layer until the controls are solid.
+        // Otherwise its canvas and the controls both attenuate these glyphs.
+        mark.zPosition = 2
+        arrow.zPosition = 2
+        arrow.bounds = CGRect(x: 0, y: 0, width: 26, height: 26)
+        arrow.cornerRadius = 13
+        arrow.strokeColor = CGColor(gray: 1, alpha: 0.9)
+        arrow.fillColor = nil
+        arrow.lineWidth = 2
+        arrow.lineCap = .round
+        arrow.lineJoin = .round
+        arrow.contentsScale = mark.contentsScale
+    }
+
+    func preview(on host: CALayer, rect: CGRect, cameraWidth: CGFloat, light: Bool = false) {
+        let side = (rect.width - cameraWidth) / 2
+        inset = side / 2 + 3
+        centerY = rect.height / 2
+        initialOpacity = min(1, max(0, (side - 16) / 27))
+        place(on: host, rect: rect, progress: 0, content: 0, light: light)
+    }
+
+    func place(on host: CALayer, rect: CGRect, progress: CGFloat, content: CGFloat, light: Bool) {
+        if mark.superlayer !== host {
+            host.addSublayer(mark)
+            host.addSublayer(arrow)
+        }
+        // During the overlap, these layers and the real controls must
+        // occupy the *same* pixels. The header lives in the full canvas,
+        // while the black edge is still moving through it. Follow the edge
+        // only until there is room to land at each final layout coordinate.
+        if let ribbon {
+            let layer = ribbon.layer
+            if layer.superlayer !== host { host.addSublayer(layer) }
+            let t = min(1, progress / 0.81)
+            let departure = t * t * (3 - 2 * t)
+            layer.opacity = ribbon.alpha * Float(1 - departure)
+            layer.position = CGPoint(x: rect.midX, y: rect.maxY - ribbon.top + 7 * departure)
+            let scale = ribbon.scale * (1 - 0.08 * departure)
+            layer.setAffineTransform(.init(scaleX: scale, y: scale))
+            if t >= 1 {
+                layer.removeFromSuperlayer()
+                self.ribbon = nil
+            }
+        }
+        let t = min(1, max(0, progress / 0.83))
+        let travel = t * t * (3 - 2 * t)
+        let seat = min(1, max(travel, content * 5))
+        let dy = centerY + (headerHeight / 2 - centerY) * seat
+        let leading = rect.minX, trailing = rect.maxX
+        let dx = inset * (1 - seat)
+        let markX = leading + dx + max(26, 36.5 - leading) * seat
+        let arrowX = trailing - dx - max(26, 35 - leading) * seat
+        mark.position = CGPoint(x: markX, y: rect.maxY - dy)
+        arrow.position = CGPoint(x: arrowX, y: rect.maxY - dy)
+        let scale = 1 + 0.25 * seat
+        mark.setAffineTransform(.init(scaleX: scale, y: scale))
+        let arrival = initialOpacity + (1 - initialOpacity) * travel
+        let dissolve = min(1, max(0, (content - 0.88) / 0.12))
+        let strength = arrival * (1 - dissolve * dissolve * (3 - 2 * dissolve))
+        // If the chosen launch page has a back button, clear the leaf
+        // before that different symbol appears.
+        mark.opacity = Float(landsOnMark ? strength : arrival * (1 - travel))
+        arrow.opacity = Float(strength)
+        guard strength > 0 else { return }
+        // Fold through the horizontal handle, never a sideways arrow.
+        let fold = 1 - 2 * seat
+        let half = 5 + 2 * (1 - fold * fold)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 13 - half, y: 13 + 2 * fold))
+        path.addLine(to: CGPoint(x: 13, y: 13 - 2.5 * fold))
+        path.addLine(to: CGPoint(x: 13 + half, y: 13 + 2 * fold))
+        arrow.path = path
+        arrow.strokeColor = light
+            ? CGColor(srgbRed: 0.27, green: 0.286, blue: 0.357, alpha: 1)
+            : CGColor(gray: 0.96 - 0.21 * seat, alpha: 1)
+        arrow.backgroundColor = CGColor(gray: light ? 0 : 1, alpha: 0.10 * seat * (1 - content))
+    }
+
+    func detach() {
+        mark.removeFromSuperlayer()
+        arrow.removeFromSuperlayer()
+        ribbon?.layer.removeFromSuperlayer()
+    }
+}
+
+/// Geometry, content and the camera transition share a single display clock.
+/// The classic path retains its original DynamicNotchKit timing.
 /// Reference: mrkai77/DynamicNotchKit @ cd0b3e52d537db115ad3a9d89601f20e0bee8d27 (MIT).
-/// Unlike the library's bouncy(0.4), this uses the accepted preview's actual
-/// response/damping: open .46/.70, close .40/1.0. No intermediate hiding stage.
 @MainActor
 private final class PanelSurfaceMotion {
     struct Snapshot {
@@ -2735,35 +3535,16 @@ private final class PanelSurfaceMotion {
         var radiusVelocity: CGFloat = 0
         var contentOpacity: CGFloat = 1
         var opacityVelocity: CGFloat = 0
-        var surfaceLift: CGFloat = 0
-        var liftVelocity: CGFloat = 0
         var shoulder: CGFloat = 15
         var shoulderVelocity: CGFloat = 0
+        var unfold: CGFloat = 1
+        var unfoldVelocity: CGFloat = 0
+        var handoff: PanelCameraHandoff?
     }
 
-    private struct Track {
-        let start: CGFloat
-        let end: CGFloat
-        let velocity: CGFloat
-        let response: CGFloat
-        let damping: CGFloat
-        let began: CFTimeInterval
+    private typealias Track = PanelSpring
 
-        func sample(at time: CFTimeInterval) -> (value: CGFloat, velocity: CGFloat) {
-            let t = CGFloat(max(0, time - began)), w = 2 * CGFloat.pi / response
-            let a = start - end, decay = damping * w, envelope = exp(-decay * t)
-            if damping >= 0.9999 {
-                let b = velocity + w * a
-                return (end + (a + b * t) * envelope, (b - w * (a + b * t)) * envelope)
-            }
-            let frequency = w * sqrt(1 - damping * damping)
-            let b = (velocity + decay * a) / frequency
-            let wave = a * cos(frequency * t) + b * sin(frequency * t)
-            let derivative = frequency * (-a * sin(frequency * t) + b * cos(frequency * t))
-            return (end + envelope * wave, envelope * (derivative - decay * wave))
-        }
-    }
-
+    var style: PanelOutline.Style = .classic
     var collapsedSize = CGSize(width: 175, height: 32)
     private let body = CAShapeLayer()
     private let movingShadow = CAShapeLayer()
@@ -2773,9 +3554,13 @@ private final class PanelSurfaceMotion {
     private weak var shadowView: PanelDropShadowView?
     private var contents: [CALayer] = []
     private var surfaceColor: CGColor = NSColor.black.cgColor
+    private var lightShell = false
+    private let feather = CAGradientLayer()
+    private var handoff: PanelCameraHandoff?
+
     private var layoutSize: CGSize = .zero
     private var tracks: [Track] = []
-    private var timer: Timer?
+    private var timer: PanelFrameClock?
     private var prepared = false
     private var pendingSnapshot: Snapshot?
     private var rendered: Snapshot?
@@ -2797,7 +3582,7 @@ private final class PanelSurfaceMotion {
         // finish() removes the moving body and restores a static filled surface.
         // Comparing its detached, last sampled path with the resting mask is stale.
         return body.superlayer == nil && movingShadow.superlayer == nil &&
-            host.path == PanelOutline.path(in: CGRect(origin: .zero, size: layoutSize)) &&
+            host.path == PanelOutline.path(in: CGRect(origin: .zero, size: layoutSize), style: style) &&
             surface?.backgroundColor == surfaceColor
     }
     var debugRenderedLift: CGFloat { 0 }
@@ -2815,6 +3600,10 @@ private final class PanelSurfaceMotion {
 
     init() {
         movingShadow.shadowColor = NSColor.black.cgColor
+        feather.startPoint = CGPoint(x: 0.5, y: 0)
+        feather.endPoint = CGPoint(x: 0.5, y: 1)
+        feather.locations = [0, 0.28, 1]
+        feather.zPosition = 1
         movingShadow.shadowOpacity = 0.30
         movingShadow.shadowRadius = 10
         movingShadow.shadowOffset = CGSize(width: 0, height: -4)
@@ -2823,6 +3612,9 @@ private final class PanelSurfaceMotion {
     func configure(surface: CALayer, contents: [CALayer], edge: CALayer?, color: CGColor) {
         self.surface = surface; self.contents = contents; self.edge = edge; surfaceColor = color
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        let rgb = NSColor(cgColor: color)?.usingColorSpace(.sRGB)
+        lightShell = (rgb?.redComponent ?? 0) > 0.5
+        feather.colors = [color, color, color.copy(alpha: 0) ?? color]
         body.fillColor = color; movingShadow.fillColor = color
         if prepared { installSurface(); render(snapshot()) }
         CATransaction.commit()
@@ -2851,8 +3643,9 @@ private final class PanelSurfaceMotion {
 
     func prepare(from state: Snapshot?) {
         finish()
-        let initial = state ?? Snapshot(size: collapsedSize, radius: 14, contentOpacity: 0, shoulder: 6)
+        let initial = state ?? Snapshot(size: collapsedSize, radius: 14, contentOpacity: 0, shoulder: 6, unfold: 0)
         prepared = true; pendingSnapshot = initial
+        handoff = initial.handoff
         CATransaction.begin(); CATransaction.setDisableActions(true)
         installSurface(); render(initial)
         CATransaction.commit()
@@ -2860,43 +3653,86 @@ private final class PanelSurfaceMotion {
 
     func snapshot() -> Snapshot {
         if let pendingSnapshot { return pendingSnapshot }
-        guard prepared, tracks.count == 5 else { return Snapshot(size: layoutSize) }
-        let values = tracks.map { $0.sample(at: CACurrentMediaTime()) }
-        return Snapshot(size: CGSize(width: values[0].value, height: values[1].value),
+        guard prepared, tracks.count == 6 else { return Snapshot(size: layoutSize) }
+        let now = CACurrentMediaTime()
+        return snapshot(from: tracks.map { $0.sample(at: now) })
+    }
+
+    private func snapshot(from values: [(value: CGFloat, velocity: CGFloat)]) -> Snapshot {
+        Snapshot(size: CGSize(width: values[0].value, height: values[1].value),
                         velocity: CGSize(width: values[0].velocity, height: values[1].velocity),
                         radius: values[2].value, radiusVelocity: values[2].velocity,
                         contentOpacity: values[3].value, opacityVelocity: values[3].velocity,
-                        shoulder: values[4].value, shoulderVelocity: values[4].velocity)
+                        shoulder: values[4].value, shoulderVelocity: values[4].velocity,
+                        unfold: values[5].value, unfoldVelocity: values[5].velocity,
+                        handoff: (handoff?.arrow.opacity ?? 0) > 0 || values[3].value < 0.35 ? handoff : nil)
     }
 
-    func animate(opening: Bool, to size: CGSize, completion: (() -> Void)? = nil) {
+    func animate(opening: Bool, to size: CGSize, landing: Snapshot? = nil,
+                 completion: (() -> Void)? = nil) {
         let current = snapshot()
+        if let wings = landing?.handoff {
+            handoff?.detach()
+            handoff = wings
+        }
         timer?.invalidate(); self.completion = completion; self.opening = opening
         animationStartSize = current.size; pendingSnapshot = nil
-        let target = opening ? Snapshot(size: size) : Snapshot(size: collapsedSize, radius: 14, contentOpacity: 0, shoulder: 6)
-        let starts = [current.size.width, current.size.height, current.radius, current.contentOpacity, current.shoulder]
-        let ends = [target.size.width, target.size.height, target.radius, target.contentOpacity, target.shoulder]
-        let velocities = [current.velocity.width, current.velocity.height, current.radiusVelocity, current.opacityVelocity, current.shoulderVelocity]
+        let target = opening ? Snapshot(size: size) : landing ?? Snapshot(size: collapsedSize, radius: 14,
+                                                                          contentOpacity: 0, shoulder: 6, unfold: 0)
+        let starts = [current.size.width, current.size.height, current.radius, current.contentOpacity, current.shoulder, current.unfold]
+        let ends = [target.size.width, target.size.height, target.radius, target.contentOpacity, target.shoulder, target.unfold]
+        let velocities = [current.velocity.width, current.velocity.height, current.radiusVelocity, current.opacityVelocity, current.shoulderVelocity, current.unfoldVelocity]
         let now = CACurrentMediaTime()
-        tracks = starts.indices.map { Track(start: starts[$0], end: ends[$0], velocity: velocities[$0], response: opening ? 0.46 : 0.40, damping: opening ? 0.70 : 1.0, began: now) }
+        tracks = starts.indices.map { i in
+            if i == 5 {
+                // Land the mark and chevron before the live controls take over.
+                let active = style == .attached
+                let lag = active && !opening && abs(velocities[i]) <= 0.05 ? 0.038 : 0
+                return Track(start: active ? starts[i] : ends[i], end: ends[i],
+                             velocity: active ? velocities[i] : 0, response: opening ? 0.252 : 0.20,
+                             damping: 0.92, began: now + lag)
+            }
+            if style == .classic {
+                return Track(start: starts[i], end: ends[i], velocity: velocities[i],
+                             response: opening ? 0.46 : 0.40, damping: opening ? 0.70 : 1, began: now)
+            }
+            // Open at the shoulders first. The underside catches up, carries
+            // a little momentum, then settles. Reverse immediately on re-entry.
+            let profile: (response: CGFloat, damping: CGFloat, delay: CFTimeInterval)
+            switch (opening, i) {
+            case (true, 0):  profile = (0.251, 0.84, 0)
+            case (true, 1):  profile = (0.376, 0.762, 0.023)
+            case (true, 2):  profile = (0.355, 0.72, 0.007)
+            case (true, 3):  profile = (0.313, 0.90, 0.066)
+            case (true, _):  profile = (0.33, 0.69, 0)
+            case (false, 0): profile = (0.249, 0.90, 0.031)
+            case (false, 1): profile = (0.298, 0.85, 0)
+            case (false, 2): profile = (0.244, 0.87, 0)
+            case (false, 3): profile = (0.198, 0.93, 0)
+            case (false, _): profile = (0.29, 0.82, 0.021)
+            }
+            let delay = abs(velocities[i]) > 0.05 ? 0 : profile.delay
+            return Track(start: starts[i], end: ends[i], velocity: velocities[i],
+                         response: profile.response, damping: profile.damping, began: now + delay)
+        }
         render(current)
-        let timer = Timer(timeInterval: 1 / 120, repeats: true) { [weak self] timer in
-            MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                let state = self.snapshot(); self.render(state)
-                let samples = self.tracks.map { $0.sample(at: CACurrentMediaTime()) }
-                let settled = zip(samples, self.tracks).enumerated().allSatisfy { index, pair in
-                    abs(pair.0.value - pair.1.end) < (index == 3 ? 0.001 : 0.10) &&
-                    abs(pair.0.velocity) < (index == 3 ? 0.005 : 0.8)
-                }
-                if settled {
-                    let done = self.completion; self.completion = nil
-                    // Remove the outgoing visual before restoring the resting surface.
-                    done?(); self.finish()
-                }
+        let display = style == .classic ? nil : shadowView?.window?.screen
+        let timer = PanelFrameClock(screen: display, classicRate: 120) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            let now = CACurrentMediaTime()
+            let samples = self.tracks.map { $0.sample(at: now) }
+            self.render(self.snapshot(from: samples))
+            let settled = zip(samples, self.tracks).enumerated().allSatisfy { index, pair in
+                abs(pair.0.value - pair.1.end) < (index == 3 ? 0.001 : 0.10) &&
+                abs(pair.0.velocity) < (index == 3 ? 0.005 : 0.8)
+            }
+            if settled {
+                let done = self.completion; self.completion = nil
+                // Remove the outgoing visual before restoring the resting surface.
+                done?(); self.finish()
             }
         }
-        self.timer = timer; RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     private func render(_ state: Snapshot) {
@@ -2905,27 +3741,65 @@ private final class PanelSurfaceMotion {
         let rect = CGRect(x: (layoutSize.width - max(1, state.size.width)) / 2,
                           y: layoutSize.height - max(1, state.size.height),
                           width: max(1, state.size.width), height: max(1, state.size.height))
-        let path = PanelOutline.path(in: rect, radius: state.radius, shoulder: state.shoulder)
+        let path = PanelOutline.path(in: rect, radius: state.radius, shoulder: state.shoulder, style: style)
+        // The mask has inverse shoulders as well as rounded corners.
+        // Reveal live controls only once both glyphs fit inside it.
+        let ink = min(1, max(0, (state.contentOpacity - 0.12) / 0.88))
+        let clearance = min(1, max(0, (11 - rect.minX) / 10))
+        let reveal = min(ink, clearance)
+        let opacity = reveal * reveal * (3 - 2 * reveal)
         body.frame = CGRect(origin: .zero, size: layoutSize); body.path = path
         host?.path = path
+        if style == .attached {
+            let p = min(1, max(0, state.unfold))
+            if let surface {
+                handoff?.place(on: surface, rect: rect, progress: p, content: opacity,
+                               light: lightShell)
+                if !opening, let handoff {
+                    let room = Float(min(1, max(0, (rect.width - collapsedSize.width - 32) / 54)))
+                    handoff.mark.opacity *= room
+                    handoff.arrow.opacity *= room
+                }
+            }
+        }
         if let canvas = shadowView?.bounds {
             movingShadow.frame = canvas
             let shadowRect = CGRect(x: canvas.midX - rect.width / 2,
                                     y: canvas.maxY - PanelOutline.canvasPadding - rect.height,
                                     width: rect.width, height: rect.height)
-            movingShadow.path = PanelOutline.path(in: shadowRect, radius: state.radius, shoulder: state.shoulder)
+            movingShadow.path = PanelOutline.path(in: shadowRect, radius: state.radius, shoulder: state.shoulder, style: style)
             movingShadow.shadowPath = movingShadow.path
         }
         // The physical notch supplies the hidden endpoint; only its final seam fades.
-        let visibility = min(1, max(0, (state.size.height - collapsedSize.height) / 16))
+        let height = state.size.height - collapsedSize.height
+        let visibility = style == .classic ? min(1, max(0, height / 16))
+            : min(1, max(0, height / 8, (state.size.width - collapsedSize.width) / 40))
         host?.opacity = Float(visibility); movingShadow.opacity = Float(visibility)
-        setContent(progress: state.contentOpacity)
+        // Let full-size text and glass emerge through a soft edge as the
+        // bottom catches up. This is one solid-color gradient, never an
+        // image of the user's document or another offscreen render.
+        if style != .classic, rect.minY > 0, opacity > 0, let surface {
+            let depth = min(60, rect.height * 0.44)
+            feather.frame = CGRect(x: 0, y: rect.minY, width: layoutSize.width, height: depth)
+            feather.opacity = Float(min(1, rect.minY / 21))
+            if feather.superlayer !== surface { surface.addSublayer(feather) }
+        } else if feather.superlayer != nil { feather.removeFromSuperlayer() }
+        setContent(progress: style == .classic ? state.contentOpacity : opacity)
         CATransaction.commit()
     }
 
     private func setContent(progress: CGFloat) {
         let p = min(1, max(0, progress)), scale = 0.6 + 0.4 * p
         for layer in contents {
+            if style != .classic {
+                layer.opacity = Float(p)
+                // Keep the live header on the same baseline as the two
+                // camera glyphs, including when reopening mid-dismissal.
+                let offset = style == .attached ? 0 : (1 - p) * (layer.isGeometryFlipped ? -8 : 8)
+                layer.transform = CATransform3DMakeTranslation(0, offset, 0)
+                layer.filters = nil
+                continue
+            }
             layer.opacity = Float(p)
             // Independent top-anchored content transition: no horizontal stretch
             // and no whole-window transform. At rest the text is pixel-native.
@@ -2956,8 +3830,11 @@ private final class PanelSurfaceMotion {
         timer?.invalidate(); timer = nil; completion = nil
         tracks = []; prepared = false; pendingSnapshot = nil; rendered = nil
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        host?.path = PanelOutline.path(in: CGRect(origin: .zero, size: layoutSize)); host?.opacity = 1
+        host?.path = PanelOutline.path(in: CGRect(origin: .zero, size: layoutSize), style: style); host?.opacity = 1
         for layer in contents { layer.opacity = 1; layer.transform = CATransform3DIdentity; layer.filters = nil }
+        feather.removeFromSuperlayer()
+        handoff?.detach()
+        handoff = nil
         body.removeFromSuperlayer(); movingShadow.removeFromSuperlayer()
         surface?.backgroundColor = surfaceColor; edge?.opacity = 1
         shadowView?.motionActive = false; shadowView = nil
@@ -2965,7 +3842,17 @@ private final class PanelSurfaceMotion {
     }
 }
 
-private final class JotBloomPanel: NSPanel {
+private final class JotBloomPanel: NSPanel, StudioSharingWindow {
+    func share(_ text: String, from anchor: NSView) {
+        (delegate as? PanelController)?.presentShare(text, from: anchor)
+    }
+
+    var outlineStyle: PanelOutline.Style = .classic {
+        didSet {
+            ((contentView as? PanelCanvas)?.surface ?? contentView as? PanelMaterialView)?.style = outlineStyle
+            surfaceShadowView?.style = outlineStyle
+        }
+    }
     private var softShadowWindow: NSWindow?
     var surfaceShadowView: PanelDropShadowView? {
         softShadowWindow?.contentView?.wantsLayer = true
@@ -2973,10 +3860,50 @@ private final class JotBloomPanel: NSPanel {
     }
     override var appearance: NSAppearance? { didSet { softShadowWindow?.appearance = appearance; softShadowWindow?.contentView?.needsDisplay = true } }
     override var alphaValue: CGFloat { didSet { softShadowWindow?.alphaValue = alphaValue } }
-    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
-        super.setFrame(frameRect, display: flag)
-        softShadowWindow?.setFrame(frame.insetBy(dx: -PanelOutline.canvasPadding, dy: -PanelOutline.canvasPadding), display: flag)
+    private var surfaceFrame: CGRect?
+    var visibleSurface: CGRect { surfaceFrame ?? frame }
+    var resizingSurface: Bool { surfaceFrame != nil }
+
+    /// The window server and AppKit can publish frame and layer changes
+    /// one refresh apart. During a resize use a stationary envelope. Only
+    /// real views move inside it, anchored in screen coordinates. An
+    /// interrupted gesture starts at this exact visual position.
+    func layoutSurface(_ next: CGRect, toward target: CGRect) {
+        guard let canvas = contentView as? PanelCanvas else { return }
+        let envelope = frame.union(target).union(next)
+        let area = next.offsetBy(dx: -envelope.minX, dy: -envelope.minY)
+        surfaceFrame = next
+        canvas.area = area
+        surfaceShadowView?.surfaceArea = area
+        if frame != envelope {
+            super.setFrame(envelope, display: false)
+            positionShadow(display: false)
+        }
+        if NSEvent.pressedMouseButtons == 0 {
+            let outside = !next.contains(NSEvent.mouseLocation)
+            if ignoresMouseEvents != outside { ignoresMouseEvents = outside }
+        }
     }
+
+    func settleSurface() {
+        if let surfaceFrame { setFrame(surfaceFrame, display: true) }
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        if surfaceFrame != nil {
+            surfaceFrame = nil
+            (contentView as? PanelCanvas)?.area = nil
+            surfaceShadowView?.surfaceArea = nil
+            ignoresMouseEvents = false
+        }
+        super.setFrame(frameRect, display: flag)
+        positionShadow(display: flag)
+    }
+
+    private func positionShadow(display: Bool) {
+        softShadowWindow?.setFrame(frame.insetBy(dx: -PanelOutline.canvasPadding, dy: -PanelOutline.canvasPadding), display: display)
+    }
+
     override func orderFrontRegardless() {
         super.orderFrontRegardless()
         if softShadowWindow == nil {
@@ -2988,6 +3915,7 @@ private final class JotBloomPanel: NSPanel {
             shadow.level = level; shadow.collectionBehavior = collectionBehavior
             shadow.contentView = PanelDropShadowView(frame: .zero)
             softShadowWindow = shadow
+            surfaceShadowView?.style = outlineStyle
         }
         // AppKit can detach an ordered-out child; restore the relationship on every show.
         if let shadow = softShadowWindow, shadow.parent !== self { addChildWindow(shadow, ordered: .below) }
@@ -3006,6 +3934,7 @@ private final class JotBloomPanel: NSPanel {
     }
 
     var onSettingsKey: ((NSEvent) -> Bool)?
+    var onCommandHeld: ((Bool) -> Void)?
     var onKeyboardInteraction: (() -> Void)?
     var onPointerInteraction: (() -> Void)?
     var onEscape: (() -> Void)?
@@ -3026,6 +3955,9 @@ private final class JotBloomPanel: NSPanel {
     var onSelectClipboard: (() -> Void)?
     var onSelectInspirationLibrary: (() -> Void)?
     var onSelectGlobalSearch: (() -> Void)?
+    var onLauncher: (() -> Bool)?
+    var onPark: (() -> Bool)?
+    var isStrip: (() -> Bool)?
     var onMoveClipboardSelection: ((Int) -> Void)?
     var onMoveClipboardHorizontalSelection: ((Int) -> Void)?
     var onActivateClipboardSelection: (() -> Void)?
@@ -3043,7 +3975,7 @@ private final class JotBloomPanel: NSPanel {
     var onSettings: (() -> Void)?
     var onSelectSlot: ((Int) -> Bool)?
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { isStrip?() != true }
     override var canBecomeMain: Bool { false }
 
 #if DEBUG
@@ -3055,6 +3987,9 @@ private final class JotBloomPanel: NSPanel {
 #endif
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .flagsChanged {
+            onCommandHeld?(event.modifierFlags.contains(.command))
+        }
         if (event.type == .keyDown || event.type == .flagsChanged), onSettingsKey?(event) == true { return }
         switch event.type {
         case .keyDown: onKeyboardInteraction?()
@@ -3189,6 +4124,12 @@ private final class JotBloomPanel: NSPanel {
         case kVK_ANSI_Comma:
             onSettings?()
             return true
+        case kVK_ANSI_M:
+            if !hasMarkedText && onPark?() == true { return true }
+            return super.performKeyEquivalent(with: event)
+        case kVK_ANSI_K:
+            if !hasMarkedText && onLauncher?() == true { return true }
+            return super.performKeyEquivalent(with: event)
         case kVK_ANSI_F:
             onSelectGlobalSearch?()
             return true
@@ -3241,10 +4182,39 @@ private final class JotBloomPanel: NSPanel {
     }
 }
 
-private final class PanelMaterialView: NSView {
+/// The same document, views and responders stay attached throughout a
+/// morph. With no intermediate area this is an ordinary full-size host.
+private final class PanelCanvas: NSView {
+    let surface: PanelMaterialView
+    var area: CGRect? { didSet { if area != oldValue { needsLayout = true } } }
+
+    init(_ surface: PanelMaterialView) {
+        self.surface = surface
+        super.init(frame: .zero)
+        wantsLayer = true
+        autoresizesSubviews = false
+        addSubview(surface)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        let rect = area ?? bounds
+        if surface.frame != rect { surface.frame = rect }
+    }
+}
+
+private final class PanelMaterialView: NotchDropView {
     private let outlineMask = CAShapeLayer()
     let motion = PanelSurfaceMotion()
     private let edgeView = PanelEdgeView(frame: .zero)
+    var style: PanelOutline.Style = .classic {
+        didSet {
+            motion.style = style
+            edgeView.style = style
+            needsLayout = true
+        }
+    }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -3256,11 +4226,11 @@ private final class PanelMaterialView: NSView {
         super.layout()
         wantsLayer = true
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = NSColor(BloomTheme.surface).cgColor
+            layer?.backgroundColor = NSColor(style == .classic ? BloomTheme.surface : StudioPalette.shell).cgColor
         }
         // Explicit geometry also survives AppKit's cached rendering used for dismissal.
         // A cornerRadius + maskedCorners layer was rounded on all corners in that path.
-        let path = PanelOutline.path(in: bounds)
+        let path = PanelOutline.path(in: bounds, style: style)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         outlineMask.frame = bounds
@@ -3284,12 +4254,17 @@ private final class PanelMaterialView: NSView {
     }
 }
 
-/// Body dimensions exclude the outward shoulders, preserving the existing 640pt
-/// content proposal. Every surface uses this same top-attached inverse curve.
-/// Geometry is independently implemented from the selected HTML reference.
+/// The resting surface, live mask, shadow and dismissal snapshot share one
+/// outline. Only attached windows are allowed to grow inverse shoulders.
 private enum PanelOutline {
     static let canvasPadding: CGFloat = 64
-    static func path(in rect: NSRect, radius: CGFloat = 20, shoulder: CGFloat = 15) -> CGPath {
+    enum Style { case classic, attached, island, floating }
+    static func path(in rect: NSRect, radius: CGFloat = 20, shoulder: CGFloat = 15, style: Style = .classic) -> CGPath {
+        if style != .classic {
+            let ratio: CGFloat = style == .island ? 2.23 : 2.04
+            return PanelContour.path(in: rect, attached: style == .attached,
+                                     radius: radius * ratio, shoulder: shoulder * 0.83)
+        }
         let s = max(0, min(shoulder, rect.height * 0.45))
         let r = max(0, min(radius, rect.height - s, rect.width / 2))
         let path = CGMutablePath()
@@ -3312,16 +4287,24 @@ private enum PanelOutline {
 }
 
 private final class PanelEdgeView: NSView {
+    var style: PanelOutline.Style = .classic { didSet { needsDisplay = true } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
-        context.addPath(PanelOutline.path(in: bounds.insetBy(dx: 0.5, dy: 0.5), radius: 19.5))
+        context.addPath(PanelOutline.path(in: bounds.insetBy(dx: 0.5, dy: 0.5), radius: 19.5, style: style))
         context.setLineWidth(1)
         context.replacePathWithStrokedPath(); context.clip()
         // Bottom and bottom corners retain their rim; the upper edge is fully clear.
         let rim = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor.white.withAlphaComponent(0.20) : NSColor.black.withAlphaComponent(0.12)
+        if style != .classic {
+            let top: CGFloat = style == .attached ? 0 : 0.26
+            NSGradient(colorsAndLocations: (rim, 0), (rim.withAlphaComponent(0.09), 0.68),
+                       (rim.withAlphaComponent(top), 1))?.draw(in: bounds, angle: 90)
+            context.restoreGState()
+            return
+        }
         NSGradient(colorsAndLocations: (rim, 0), (rim, 0.10),
                    (rim.withAlphaComponent(0), 0.96), (rim.withAlphaComponent(0), 1))?.draw(in: bounds, angle: 90)
         context.restoreGState()
@@ -3329,6 +4312,8 @@ private final class PanelEdgeView: NSView {
 }
 
 private final class PanelDropShadowView: NSView {
+    var surfaceArea: CGRect? { didSet { if surfaceArea != oldValue { needsDisplay = true } } }
+    var style: PanelOutline.Style = .classic { didSet { needsDisplay = true } }
     var motionActive = false {
         didSet { if motionActive != oldValue { needsDisplay = true; displayIfNeeded() } }
     }
@@ -3338,15 +4323,16 @@ private final class PanelDropShadowView: NSView {
         context.saveGState()
         // The opaque surface in this noninteractive child also supplies the
         // outward shoulders and spring overshoot outside the input window.
-        let rect = bounds.insetBy(dx: PanelOutline.canvasPadding, dy: PanelOutline.canvasPadding)
+        let pad = PanelOutline.canvasPadding
+        let rect = surfaceArea?.offsetBy(dx: pad, dy: pad) ?? bounds.insetBy(dx: pad, dy: pad)
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.30)
-        shadow.shadowBlurRadius = 10
-        shadow.shadowOffset = .init(width: 0, height: -4)
+        shadow.shadowBlurRadius = style == .classic ? 10 : 26
+        shadow.shadowOffset = .init(width: 0, height: style == .classic ? -4 : -10)
         shadow.set()
-        context.addPath(PanelOutline.path(in: rect))
+        context.addPath(PanelOutline.path(in: rect, style: style))
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            context.setFillColor(NSColor(BloomTheme.surface).cgColor)
+            context.setFillColor(NSColor(style == .classic ? BloomTheme.surface : StudioPalette.shell).cgColor)
         }
         context.fillPath()
         context.restoreGState()
@@ -3354,7 +4340,7 @@ private final class PanelDropShadowView: NSView {
 }
 
 /// Shadow padding intentionally extends past the screen edge with its parent panel.
-private final class PanelShadowWindow: NSWindow {
+final class PanelShadowWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 

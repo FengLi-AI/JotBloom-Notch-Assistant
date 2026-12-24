@@ -15,6 +15,7 @@ final class FileShelfTests: XCTestCase {
         let store = try JotBloomStore(dataDirectoryURL: root.appendingPathComponent("app")); defer { store.close() }
         let model = FileShelfViewModel(store: store); await model.load()
         let accepted = await model.add([original]); XCTAssertTrue(accepted)
+        XCTAssertEqual(model.shelfReceipt, "已加入 1 项")
         let saved = try await store.loadFileShelf()
         XCTAssertEqual(saved.count, 1)
         XCTAssertLessThan(try JSONEncoder().encode(saved).count, 10_000)
@@ -38,10 +39,75 @@ final class FileShelfTests: XCTestCase {
         let model = FileShelfViewModel(store: store); await model.load()
         _ = await model.add([a,b,c]); let initial = model.items
         _ = await model.add([a,a], before: initial[2].id)
+        XCTAssertEqual(model.shelfReceipt, "2 项已存在")
+        XCTAssertEqual(model.feedback, "新增 0 项 · 重复 2 项 · 失败 0 项")
         XCTAssertEqual(model.items.map(\.id), [initial[1].id, initial[0].id, initial[2].id])
         XCTAssertEqual(model.items[1].addedAt, initial[0].addedAt)
         XCTAssertEqual(Set(model.items.map(\.identity)).count, 3)
     }
+    func testShortTextInspectionIsLocalBoundedAndTransient() throws {
+        let root = try TestTemporaryDirectory.make(); defer { TestTemporaryDirectory.remove(root) }
+        func load(_ name: String, _ text: String) throws -> ShelfInspectionContent {
+            let url = try file(root, name, content: text)
+            let reference = try FileReference.create(url: url)
+            let result = try ShelfInspectionContent.load(reference)
+            XCTAssertEqual(try Data(contentsOf: url), Data(text.utf8))
+            return result
+        }
+        guard case .text("海边\n🌊") = try load("a.TXT", "\u{feff}海边\n🌊"),
+              case .text("") = try load("empty.txt", ""),
+              case .markdown(let note) = try load("b.md", "# 标题\n\n- **蓝色**"),
+              case .text(let raw) = try load("image.md", "![test](https://example.invalid/photo.png)"),
+              case .quickLook = try load("c.txt", String(repeating: "a", count: 48 * 1024 + 1)),
+              case .quickLook = try load("binary.txt", "a\0b"),
+              case .quickLook = try load("photo.png", "test")
+        else { return XCTFail("An ineligible or local text file used the wrong viewer") }
+        XCTAssertTrue(raw.contains("example.invalid"))
+        XCTAssertEqual(String(note.characters), "标题蓝色")
+    }
+
+    func testInlineInspectionCannotReadAReplacementAtTheSamePath() throws {
+        let root = try TestTemporaryDirectory.make(); defer { TestTemporaryDirectory.remove(root) }
+        let url = try file(root, "original.txt", content: "original")
+        let file = try FileReference.create(url: url)
+        try FileManager.default.removeItem(at: url)
+        try Data("new".utf8).write(to: url)
+        XCTAssertThrowsError(try ShelfInspectionContent.load(file))
+    }
+
+    func testInspectionUsesVisibleOrderAndPreservesBatchSelection() async throws {
+        let root = try TestTemporaryDirectory.make(); defer { TestTemporaryDirectory.remove(root) }
+        let urls = try ["a.png", "hidden.txt", "b.jpg", "c.png"].map { try file(root, $0) }
+        let store = try JotBloomStore(dataDirectoryURL: root.appendingPathComponent("app")); defer { store.close() }
+        let model = FileShelfViewModel(store: store)
+        await model.load()
+        model.inspectSelection()
+        XCTAssertNil(model.inspection)
+        _ = await model.add(urls)
+        model.kind = .image
+        let before = model.items
+        let selected = Set([before[3].id, before[1].id, before[0].id])
+        model.selection = selected
+        model.confirmingClear = true
+        model.inspectSelection()
+        XCTAssertNil(model.inspection)
+        model.confirmingClear = false
+        model.inspectSelection()
+        XCTAssertEqual(model.inspection?.files.map(\.id), [before[0].id, before[3].id])
+        model.stepInspection(forward: false)
+        XCTAssertEqual(model.inspection?.current.id, before[0].id)
+        model.stepInspection(forward: true)
+        model.stepInspection(forward: true)
+        XCTAssertEqual(model.inspection?.current.id, before[3].id)
+        model.endInspection()
+        XCTAssertEqual(model.selection, selected)
+        XCTAssertNil(model.inspection)
+        model.inspectSelection()
+        model.kind = .document
+        XCTAssertNil(model.inspection)
+        XCTAssertEqual(model.items, before)
+    }
+
     func testCombinedFiltersSelectionAndHiddenOrder() async throws {
         let root = try TestTemporaryDirectory.make(); defer { TestTemporaryDirectory.remove(root) }
         let urls = try ["a.png", "hidden.txt", "b.jpg", "c.png"].map { try file(root, $0) }
@@ -88,6 +154,7 @@ final class FileShelfTests: XCTestCase {
         let model = FileShelfViewModel(store: store); await model.load()
         let accepted = await model.add([original, root.appendingPathComponent("missing.txt")])
         XCTAssertFalse(accepted); XCTAssertEqual(model.items.count, 1)
+        XCTAssertTrue(model.shelfReceipt?.hasPrefix("已加入 1 项 · 1 项未加入") == true)
         let previous = model.items; model.selectAll(); store.close()
         await model.removeSelection(); XCTAssertEqual(model.items, previous)
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))

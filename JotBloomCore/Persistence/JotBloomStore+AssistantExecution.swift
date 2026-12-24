@@ -19,12 +19,12 @@ extension JotBloomStore {
     }
     public func executionSteps(id: String) async throws -> [AssistantExecutionStep] {
         try await performAsync { db in
-            let row = try db.prepare("SELECT id,tool,args_json,state,COALESCE(result_text,''),undo_json,undone_at_ms FROM assistant_task_steps WHERE task_id=? ORDER BY step_index", operation: "execution_steps")
+            let row = try db.prepare("SELECT id,tool,args_json,state,COALESCE(result_text,''),undo_json,undone_at_ms,decision FROM assistant_task_steps WHERE task_id=? ORDER BY step_index", operation: "execution_steps")
             try row.bind(id, at: 1); var values: [AssistantExecutionStep] = []
             while try row.stepRow() {
                 guard let tool = AssistantToolName(rawValue: row.text(at: 1)) else { continue }
                 let args = try JSONDecoder().decode([String: ToolValue].self, from: Data(row.text(at: 2).utf8))
-                values.append(.init(id: row.int64(at: 0), action: .init(tool: tool, args: args), state: row.text(at: 3), result: row.text(at: 4), undo: row.optionalText(at: 5), undone: row.optionalText(at: 6) != nil))
+                values.append(.init(id: row.int64(at: 0), action: .init(tool: tool, args: args), state: row.text(at: 3), result: row.text(at: 4), undo: row.optionalText(at: 5), undone: row.optionalText(at: 6) != nil, decision: row.text(at: 7)))
             }
             return values
         }
@@ -40,20 +40,26 @@ extension JotBloomStore {
             }
         }
     }
-    static func finishExecutionStep(_ db: SQLiteConnection, taskID: String, stepID: Int64, result: String, failed: Bool = false, undo: String? = nil, progress: String) throws {
-        let row = try db.prepare("UPDATE assistant_task_steps SET state=?,result_text=?,undo_json=? WHERE id=? AND task_id=? AND state='running'", operation: "finish_execution_step")
-        try row.bind(failed ? "failed" : "done", at: 1); try row.bind(String(result.prefix(8000)), at: 2); try row.bind(undo, at: 3); try row.bind(stepID, at: 4); try row.bind(taskID, at: 5); try row.executeDone()
+    static func finishExecutionStep(_ db: SQLiteConnection, taskID: String, stepID: Int64, result: String, failed: Bool = false, undo: String? = nil, progress: String, notDispatched: Bool = false) throws {
+        let row = try db.prepare("UPDATE assistant_task_steps SET state=?,result_text=?,undo_json=?,decision=CASE WHEN ? THEN 'notSent' ELSE decision END WHERE id=? AND task_id=? AND state='running'", operation: "finish_execution_step")
+        try row.bind(failed ? "failed" : "done", at: 1)
+        try row.bind(String(result.prefix(8000)), at: 2)
+        try row.bind(undo, at: 3)
+        try row.bind(Int64(notDispatched ? 1 : 0), at: 4)
+        try row.bind(stepID, at: 5)
+        try row.bind(taskID, at: 6)
+        try row.executeDone()
         guard try db.changesCount() == 1 else { throw AssistantError.invalidTransition }
         try appendAssistantEvent(db, taskID: taskID, kind: "step:\(stepID)", text: progress, time: chatNow())
         let touch = try db.prepare("UPDATE assistant_tasks SET updated_at_ms=? WHERE id=?", operation: "runtime_activity")
         try touch.bind(chatNow(), at: 1); try touch.bind(taskID, at: 2); try touch.executeDone()
     }
-    func finishExecutionStep(id: String, stepID: Int64, result: String, failed: Bool = false, progress: String) async throws {
-        try await performAsync { db in try db.transaction { try Self.finishExecutionStep(db, taskID: id, stepID: stepID, result: result, failed: failed, progress: progress) } }
+    func finishExecutionStep(id: String, stepID: Int64, result: String, failed: Bool = false, progress: String, notDispatched: Bool = false) async throws {
+        try await performAsync { db in try db.transaction { try Self.finishExecutionStep(db, taskID: id, stepID: stepID, result: result, failed: failed, progress: progress, notDispatched: notDispatched) } }
     }
     public func executionQuestion(id: String) async throws -> AssistantRuntimeQuestion? {
         try await performAsync { db in
-            let row = try db.prepare("SELECT payload_json FROM assistant_questions WHERE task_id=? AND kind IN ('runtimeClarify','scope','budget','stuck','overtime','approval','agentQuestion','codexResult','supervision') AND answered_at_ms IS NULL ORDER BY created_at_ms DESC LIMIT 1", operation: "runtime_question")
+            let row = try db.prepare("SELECT payload_json FROM assistant_questions WHERE task_id=? AND kind IN ('runtimeClarify','searchSetup','scope','budget','stuck','overtime','approval','agentQuestion','codexResult','supervision') AND answered_at_ms IS NULL ORDER BY created_at_ms DESC LIMIT 1", operation: "runtime_question")
             try row.bind(id, at: 1)
             return try row.stepRow() ? JSONDecoder().decode(AssistantRuntimeQuestion.self, from: Data(row.text(at: 0).utf8)) : nil
         }
@@ -95,6 +101,12 @@ extension JotBloomStore {
                         } else if kind == "codex" { scope.allowCodex = true } else { throw AssistantError.invalidTransition }
                     } else { state.deniedScopes.insert(kind) }
                     if kind == "materials" { state.candidates.removeAll() }
+                case "searchSetup":
+                    if allow {
+                        state.lastFingerprint = ""; state.repeats = 0
+                        state.retrySearch = question.searchQuery
+                        reply = "你选择重试联网搜索。"
+                    } else { status = .cancelled; reply = "你停止了任务，已有结果保留。" }
                 case "budget":
                     if allow { state.stepLimit += 20; state.tokenLimit += 300_000; state.lastFingerprint = ""; state.repeats = 0 }
                     else { status = .completed; reply = "你选择先到这里，已有结果保留。" }
@@ -182,7 +194,7 @@ extension JotBloomStore {
             case .chat:
                 let row = try db.prepare("SELECT s.token,u.id FROM chat_messages u JOIN chat_sessions s ON s.id=u.session_id WHERE u.turn_token=? AND u.role='user'", operation: "runtime_chat_reference")
                 try row.bind(material.reference, at: 1); guard try row.stepRow() else { throw ExecutionError.unreadable("原对话已删除。") }
-                let turns = try db.prepare("SELECT u.content,a.content FROM chat_messages u JOIN chat_messages a ON u.turn_token=a.turn_token AND u.session_id=a.session_id JOIN chat_sessions s ON s.id=u.session_id WHERE s.token=? AND u.role='user' AND a.role='assistant' AND a.state='complete' AND u.id<=? ORDER BY u.id DESC LIMIT 3", operation: "read_selected_chat")
+                let turns = try db.prepare("SELECT u.content,a.content FROM chat_messages u JOIN chat_messages a ON u.turn_token=a.turn_token AND u.session_id=a.session_id JOIN chat_sessions s ON s.id=u.session_id WHERE s.token=? AND u.role='user' AND a.role='assistant' AND a.state='complete' \(Self.externalChatFilter) AND u.id<=? ORDER BY u.id DESC LIMIT 3", operation: "read_selected_chat")
                 try turns.bind(row.text(at: 0), at: 1); try turns.bind(row.int64(at: 1), at: 2); var values: [String] = []
                 while try turns.stepRow() { values.append("用户：" + turns.text(at: 0) + "\n助手：" + turns.text(at: 1)) }; return values.reversed().joined(separator: "\n")
             case .file: throw ExecutionError.denied("文件请使用读文件工具。")

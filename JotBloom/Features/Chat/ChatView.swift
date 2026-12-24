@@ -8,10 +8,26 @@ private struct ChatFrames: PreferenceKey {
 }
 private final class ChatScrollReference: ObservableObject { weak var scroll: NSScrollView? }
 
+/// A whole page of fewer than 51 turns is cheap to lay out exactly.
+/// With a 99 pt viewport even a single answer can be several screens tall.
+/// Estimating those heights can otherwise leave empty space below the last
+/// turn after scrolling back up. Keep earlier, paginated history lazy.
+private struct TranscriptStack<Content: View>: View {
+    let measured: Bool
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        if measured {
+            VStack(alignment: .leading, spacing: 14, content: content)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 14, content: content)
+        }
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var model: ChatViewModel
-    @State private var composerHovered = false
-    @State private var viewportHeight: CGFloat = 0
+    @Environment(\.isStudio) private var studio
+    @State var composerHovered = false
     @State private var restoring = true
     @State private var pendingRestoration: (id: Int64, offset: Double)?
     @State private var lastFrames: [Int64: CGRect] = [:]
@@ -20,6 +36,7 @@ struct ChatView: View {
     @State private var sessionName = ""
     @StateObject private var scrollReference = ChatScrollReference()
     var onCopy: (String) -> Bool
+    var studioPanel: PanelViewState?
     var assistantModel: AssistantViewModel?
     var assistantTasks: [String: AssistantTask] = [:]
     var assistantLinks: [String: AssistantTaskLink] = [:]
@@ -32,12 +49,13 @@ struct ChatView: View {
     var onOpenTask: ((String) -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: studio ? 4 : 8) {
+            if studio { studioActions } else {
             HStack {
                 Text("助手").font(BloomTypography.font(17, role: .label))
                 if !model.showingHistory && onTaskList == nil {
                     Text(model.sessions.first(where: \.isCurrent)?.title ?? "新对话")
-                        .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted).lineLimit(1)
+                        .font(BloomTypography.font(11)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted).lineLimit(1)
                 }
                 Spacer()
                 if let onTaskList {
@@ -56,25 +74,47 @@ struct ChatView: View {
             if !model.configured {
                 HStack {
                     Text("配置 AI 接口后可开始对话").font(BloomTypography.font(12))
-                    Button("前往 AI 设置") { model.onOpenSettings?() }.buttonStyle(.plain).foregroundStyle(BloomTheme.blue)
+                    Button("前往 AI 设置") { model.onOpenSettings?() }.buttonStyle(.plain).foregroundStyle(studio ? StudioPalette.signal : BloomTheme.blue)
                 }
             }
+            }
             if showingTasks, let assistantModel {
-                TaskListView(model: assistantModel, onOpen: { onOpenTask?($0) })
+                // Both placeholders belong to the viewport, outside the list.
+                // A lazy scroll stack only proposes its intrinsic content height.
+                if studio, assistantModel.coordinator.ready,
+                   assistantModel.coordinator.discoveries.isEmpty,
+                   !assistantModel.tasks.contains(where: { assistantModel.coordinator.group(for: $0) != nil }) {
+                    StudioEmpty(symbol: "checklist", title: "还没有任务",
+                                detail: "在对话里附上资料，或在回答下方点「当任务办」。",
+                                button: "回到对话") { onTaskList?() }
+                } else {
+                    TaskListView(model: assistantModel, onOpen: { onOpenTask?($0) })
+                }
             } else if model.summaryPreview {
                 summaryEditor
             } else if model.showingHistory {
-                historyList
+                if studio && model.sessions.isEmpty {
+                    if !model.ready {
+                        StudioReading(label: "正在读取历史对话")
+                    } else {
+                        StudioEmpty(symbol: "clock", title: "还没有历史对话",
+                                    detail: "发出第一条消息后，对话会保存在这里。", button: "回到对话") {
+                            model.toggleHistory()
+                        }
+                    }
+                } else { historyList }
             } else {
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
+                    StudioScroll {
+                        TranscriptStack(measured: studio && model.turns.count <= 50) {
                             if model.hasMore { Button(model.loadingMore ? "正在加载…" : "加载更早消息") { model.loadMore() }.disabled(model.loadingMore) }
-                            if model.turns.isEmpty {
+                            if model.turns.isEmpty && studio && model.ready {
+                                studioStart
+                            } else if model.turns.isEmpty {
                                 VStack(alignment: .leading, spacing: 12) {
                                     Text(model.ready ? "有事交给我，或者随便聊聊" : "正在读取当前对话…")
-                                        .foregroundStyle(BloomTheme.muted)
+                                        .foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted)
                                     if model.ready {
                                         ForEach(["RAG 和微调有什么区别？", "周五前帮我整理一版竞品方案", "帮我记一下：下周约设计评审"], id: \.self) { example in
                                             Button(example) { model.draft = example; model.focus() }.buttonStyle(BloomButtonStyle())
@@ -117,13 +157,19 @@ struct ChatView: View {
                     }
                     .onAppear {
                         DispatchQueue.main.async {
-                            if model.followingLatest { proxy.scrollTo("bottom", anchor: .bottom) }
+                            if model.followingLatest && (!studio || !model.turns.isEmpty) { proxy.scrollTo("bottom", anchor: .bottom) }
                             else if model.scrollOffset == nil, let id = model.scrollAnchor { proxy.scrollTo(id, anchor: .top) }
                             DispatchQueue.main.async { restoring = false }
                         }
                     }
-                    .onChange(of: model.turns.last?.answer) { _ in if model.followingLatest { proxy.scrollTo("bottom", anchor: .bottom) } }
-                    .onChange(of: model.turns.last?.id) { _ in if model.followingLatest { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    .onChange(of: geometry.size) { _ in
+                        // Resizing the workspace or growing a multi-line draft
+                        // changes the viewport without changing a single turn.
+                        guard studio, model.followingLatest, !model.turns.isEmpty else { return }
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                    .onChange(of: model.turns.last?.answer) { _ in if model.followingLatest && (!studio || !model.turns.isEmpty) { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    .onChange(of: model.turns.last?.id) { _ in if model.followingLatest && (!studio || !model.turns.isEmpty) { proxy.scrollTo("bottom", anchor: .bottom) } }
                     .onChange(of: model.turns.first?.id) { _ in
                         guard let anchor = model.prependAnchor else { return }
                         model.prependAnchor = nil; restoring = true
@@ -157,7 +203,7 @@ struct ChatView: View {
             }
             if let feedback = model.feedback {
                 HStack {
-                    Text(feedback).font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted).lineLimit(2)
+                    Text(feedback).font(BloomTypography.font(11)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted).lineLimit(2)
                     if model.needsStorageRetry { Button("重试保存") { model.retryStorage() }.disabled(model.busy) }
                     if model.needsCredentialHelp {
                         Button("前往 AI 设置") { model.onOpenSettings?() }
@@ -169,8 +215,9 @@ struct ChatView: View {
                 Button("仅整理最近 3 个完成轮次") { model.summarize(recentOnly: true) }.buttonStyle(BloomButtonStyle()).disabled(!model.canSummarize)
             }
             if !showingTasks && !model.showingHistory && !model.summaryPreview {
+            if studio { studioComposer } else {
             Text("消息及必要上下文会发送到设置的模型服务，可能产生费用；未完成轮次不会加入后续上下文。")
-                .font(BloomTypography.font(10)).foregroundStyle(BloomTheme.muted).lineLimit(2)
+                .font(BloomTypography.font(10)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted).lineLimit(2)
             ComposerAttachmentRow(attachments: model.attachments, onRemove: model.removeAttachment).disabled(model.busy)
             HStack(alignment: .bottom, spacing: 8) {
                 ChatComposer(text: $model.draft, focusRequest: model.focusRequest, enabled: model.ready && !model.switching && !model.summarizing, onSend: model.send,
@@ -179,7 +226,7 @@ struct ChatView: View {
                     .overlay(alignment: .topLeading) {
                         if composerHovered || model.draft.isEmpty {
                             Text(composerHovered ? "松手放进输入框" : model.attachments.isEmpty ? "有事交给我，或者随便聊聊…" : "补一句要求，也可以直接发送")
-                                .font(BloomTypography.font(13)).foregroundStyle(BloomTheme.muted)
+                                .font(BloomTypography.font(13)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted)
                                 .padding(.horizontal, 10).padding(.top, 8)
                                 .background(composerHovered ? BloomTheme.well : .clear).allowsHitTesting(false)
                         }
@@ -193,9 +240,10 @@ struct ChatView: View {
                 }
             }.padding(.trailing, 42)
             }
+            }
         }
-        .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 16)
-        .foregroundStyle(BloomTheme.text)
+        .padding(.horizontal, 16).padding(.top, studio ? 2 : 12).padding(.bottom, studio ? 12 : 16)
+        .foregroundStyle(studio ? StudioPalette.text : BloomTheme.text)
         .onDisappear { model.confirmingDelete = false }
         .confirmationDialog("删除这条对话？", isPresented: $model.confirmingDelete) {
             Button("删除对话", role: .destructive) { model.deleteConversation() }
@@ -204,9 +252,9 @@ struct ChatView: View {
     }
 
     private var historyList: some View {
-        ScrollView {
+        StudioScroll {
             LazyVStack(spacing: 8) {
-                if model.sessions.isEmpty { Text("还没有历史对话。空白的新对话不会保存为记录。").foregroundStyle(BloomTheme.muted).padding(16) }
+                if model.sessions.isEmpty { Text("还没有历史对话。空白的新对话不会保存为记录。").foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted).padding(16) }
                 ForEach(model.sessions) { session in
                     HStack(spacing: 10) {
                         if renaming == session.id {
@@ -220,10 +268,10 @@ struct ChatView: View {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(session.title).font(BloomTypography.font(13, role: .label)).lineLimit(1)
-                                        Text(SavedTime.text(session.timestamp)).font(BloomTypography.font(10)).foregroundStyle(BloomTheme.muted)
+                                        Text(SavedTime.text(session.timestamp)).font(BloomTypography.font(10)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted)
                                     }
                                     Spacer()
-                                    if session.isCurrent { Text("当前").font(BloomTypography.font(11)).foregroundStyle(BloomTheme.blue) }
+                                    if session.isCurrent { Text("当前").font(BloomTypography.font(11)).foregroundStyle(studio ? StudioPalette.signal : BloomTheme.blue) }
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             BloomIconButton(title: "重命名对话", symbol: "pencil") { sessionName = session.title; renaming = session.id }
@@ -234,7 +282,7 @@ struct ChatView: View {
                         .padding(12).modifier(BloomSurface(color: session.isCurrent ? BloomTheme.selected : BloomTheme.well, radius: 18))
                         .disabled(!model.canManageSessions)
                 }
-            }.padding(.vertical, 6).padding(.bottom, 32)
+            }.padding(.vertical, 6).padding(.bottom, studio ? 5 : 32)
         }
     }
     private var summaryEditor: some View {
@@ -248,7 +296,7 @@ struct ChatView: View {
                 Spacer()
                 Button("放弃预览") { model.discardSummary() }
                 Button("保存灵感") { model.saveSummary() }.buttonStyle(BloomButtonStyle(primary: true))
-            }.buttonStyle(BloomButtonStyle()).padding(.trailing, 42)
+            }.buttonStyle(BloomButtonStyle()).padding(.trailing, studio ? 0 : 42)
         }.disabled(model.busy)
     }
     private func saveName(_ session: ChatSession) {
@@ -261,26 +309,39 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Spacer(minLength: 40)
-                Text(turn.user).font(BloomTypography.font(13)).textSelection(.enabled)
+                Text(turn.user).font(BloomTypography.font(studio ? 14.5 : 13)).lineSpacing(studio ? 3 : 0).textSelection(.enabled)
                     .padding(12).modifier(BloomSurface(color: BloomTheme.userBubble, radius: 16))
             }
             HStack {
-                Text(SavedTime.text(turn.timestamp)).font(BloomTypography.font(10)).foregroundStyle(BloomTheme.muted)
+                Text(SavedTime.text(turn.timestamp)).font(BloomTypography.font(10)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted)
                 Spacer()
             }
             if assistantLinks[turn.token] == nil || turn.answer != "已转为任务。" {
             Text(turn.answer.isEmpty && turn.status.isActive ? "正在等待回复…" : turn.answer)
-                .font(BloomTypography.font(13)).lineSpacing(3).textSelection(.enabled)
+                .font(BloomTypography.font(studio ? 14.5 : 13)).lineSpacing(studio ? 5 : 3).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let link = assistantLinks[turn.token] {
+            if let assistantModel { ChatMemoryDetail(memory: assistantModel.coordinator.memory,turn: turn,interaction: model.onSystemInteraction) }
+            if let assistantModel, ReminderCommand.choiceAction(turn.errorCode) != nil {
+                let available = assistantModel.tasks.filter { $0.status == .scheduled }
+                if !available.isEmpty {
+                    Menu("选择提醒") {
+                        ForEach(available) { task in
+                            Button([task.title, task.brief?.recurrence?.label, task.plan?.reminders.first.map(AssistantDates.text)].compactMap { $0 }.joined(separator: " · ")) {
+                                model.chooseReminder(task, for: turn, coordinator: assistantModel.coordinator)
+                            }
+                        }
+                    }.disabled(model.busy)
+                } else { Text("目前没有已安排的提醒。").font(.caption) }
+            }
+            if turn.errorCode != "localReminder", let link = assistantLinks[turn.token] {
                 if let id = link.taskID, let task = assistantTasks[id] {
                     if let assistantModel, task.scope == nil && ([.needsInfo, .planReady, .scheduled, .understanding, .interrupted].contains(task.status) || task.errorCode != nil) {
                         AssistantTaskActionView(model: assistantModel, task: task, onSettings: { model.onOpenSettings?() }).id(task.updatedAt)
                     }
                     TaskTurnCardView(task: task, onOpen: { onOpenTask?(id) })
-                } else { Text("这件事已删除").font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted) }
+                } else { Text("这件事已删除").font(BloomTypography.font(12)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted) }
             }
             HStack(spacing: 12) {
                 if model.savedNote?.turn == turn.token { Button("撤销") { model.undoNote() }.disabled(model.busy) }
@@ -294,10 +355,10 @@ struct ChatView: View {
                         .disabled(savingTurns.contains(turn.token))
                 }
                 if !turn.status.isActive && turn.status != .complete {
-                    Text(statusLabel(turn.status)).foregroundStyle(BloomTheme.muted)
+                    Text(statusLabel(turn.status)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted)
                     if model.turns.last?.id == turn.id { Button("重试") { model.retry() }.disabled(!model.canRetry) }
                 }
-            }.font(BloomTypography.font(11, role: .label)).buttonStyle(.plain).foregroundStyle(BloomTheme.blue)
+            }.font(BloomTypography.font(11, role: .label)).buttonStyle(.plain).foregroundStyle(studio ? StudioPalette.signal : BloomTheme.blue)
         }
     }
     private func statusLabel(_ status: ChatStatus) -> String {

@@ -28,12 +28,16 @@ final class AssistantDropCoordinator {
         grace?.cancel(); grace = nil; close?.cancel(); close = nil
         panel.bubbleAppearance.hovering = false; panel.bubbleAppearance.reduced = reducesMotion()
         panel.locate(notch: notch); panel.ignoresMouseEvents = false
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        if !panel.bubbleAppearance.studio && !panel.isVisible { panel.orderFrontRegardless() }
         if !wasActive {
             opening?.cancel(); panel.bubbleAppearance.visible = false
             opening = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
+                // Most drops finish on the notch. Offer a second destination
+                // only when the user pauses there deliberately.
+                let dwell: UInt64 = self?.panel.bubbleAppearance.studio == true ? 380_000_000 : 16_000_000
+                do { try await Task.sleep(nanoseconds: dwell) } catch { return }
                 guard let self, self.active else { return }
+                if !panel.isVisible { panel.orderFrontRegardless() }
                 self.panel.bubbleAppearance.visible = true
             }
         }

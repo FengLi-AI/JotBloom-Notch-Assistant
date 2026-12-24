@@ -1,10 +1,68 @@
 import AppKit
 import JotBloomCore
 
-/// Only this view, inside the host's physical-notch window, accepts a drop.
-/// The larger feedback window is entirely click/drag transparent.
+/// The physical camera and the workspace accept the same clipboard formats.
+/// The editor and the file grid keep first refusal on drops in their own bounds.
 @MainActor
-final class NotchDropView: NSView {
+class NotchDropView: NSView {
+    weak var studioDrop: StudioDrop?
+    var isStatusItem: Bool { false }
+    private var captureFrame: CGRect {
+        if isStatusItem, let window { return window.convertToScreen(convert(bounds, to: nil)) }
+        return window?.frame ?? .zero
+    }
+    var headerHeight: (() -> CGFloat)?
+    var reservedCamera: () -> CGFloat = { 0 }
+    private var headerTarget: StudioDrop.Kind = .text
+    private var inHeader = false
+    private var cachedFiles = [URL]()
+    var activeStudio: StudioDrop? {
+        guard let studioDrop, studioDrop.modern() else { return nil }
+        return studioDrop
+    }
+
+    private func updateStudio(_ sender: NSDraggingInfo, _ drop: StudioDrop, preview: Bool) -> Bool {
+        let point = convert(sender.draggingLocation, from: nil)
+        let top = isFlipped ? point.y : bounds.maxY - point.y
+        let number = sender.draggingSequenceNumber
+        guard HotZoneClickPolicy.contains(point, in: bounds), top <= (headerHeight?() ?? bounds.height),
+              sender.draggingSourceOperationMask.contains(.copy) else {
+            if inHeader { drop.leave(number); inHeader = false }
+            return false
+        }
+        if sequence != number {
+            sequence = number
+            cachedFiles = FileShelfDragController.urls(sender.draggingPasteboard)
+            cachedText = cachedFiles.isEmpty ? text(from: sender.draggingPasteboard) : nil
+        }
+        let right = point.x > bounds.midX + reservedCamera() / 2
+        let append = headerHeight != nil && right && drop.presented() && drop.accepts(.draft)
+        let kind: StudioDrop.Kind = cachedFiles.isEmpty ? (append ? .draft : .text) : .files
+        // If composition or a save disabled the highlighted target during
+        // release, do not silently redirect the text to a different store.
+        if !preview && inHeader && headerTarget == .draft && !append && right { return false }
+        headerTarget = kind
+        guard cachedText != nil || !cachedFiles.isEmpty, drop.accepts(kind) else {
+            drop.leave(number)
+            return false
+        }
+        if preview {
+            cancelHover()
+            inHeader = true
+            let source: StudioDrop.Entry = isStatusItem ? .menu : headerHeight == nil ? .camera : .header
+            drop.entered(kind, sequence: number, at: captureFrame, from: source)
+        }
+        return true
+    }
+
+    private func clearStudio() {
+        if let sequence, inHeader { studioDrop?.leave(sequence) }
+        sequence = nil
+        cachedText = nil
+        cachedFiles = []
+        inHeader = false
+    }
+
     weak var capture: NotchCaptureController?
     weak var fileShelf: FileShelfDragController?
     weak var assistantDrop: AssistantDropCoordinator?
@@ -17,9 +75,145 @@ final class NotchDropView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        if HotZoneClickPolicy.shouldActivate(buttonNumber: event.buttonNumber, clickCount: event.clickCount) { onActivate?() }
+    private var hoverArea: NSTrackingArea?
+    private var press: PanelEntryPull?
+    private var lastAlignment: TimeInterval = 0
+    private var wakeDelay: Task<Void, Never>?
+    private var camera: StudioDrop? {
+        guard !isStatusItem, headerHeight == nil, let drop = activeStudio, drop.attached(), !drop.presented(),
+              !drop.pending, !drop.hovering, !drop.receiptVisible else { return nil }
+        return drop
     }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        hoverArea = nil
+        guard !isStatusItem, headerHeight == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { reconcilePointer() }
+    override func mouseMoved(with event: NSEvent) { reconcilePointer() }
+    override func mouseExited(with event: NSEvent) { reconcilePointer() }
+
+    private(set) var expectingHover = false
+    private(set) var protectsClickSequence = false
+
+    func resumeAfterDismissal(at point: CGPoint) {
+        guard let window, window.isVisible, press == nil, let camera,
+              HotZoneClickPolicy.contains(point, in: window.frame) else { return }
+        protectsClickSequence = true
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+        wakeDelay?.cancel()
+        wakeDelay = nil
+        expectingHover = true
+        camera.wake.start(at: window.frame, reduced: camera.reduced())
+    }
+
+    /// Both tracking-area events and an edge landing from another app
+    /// reconcile the actual pointer position. Never restart the dwell timer
+    /// for every pixel of a slow horizontal movement.
+    func reconcilePointer(at location: CGPoint? = nil) {
+        let point = location ?? NSEvent.mouseLocation
+        guard press == nil, let window, window.isVisible, !isStatusItem, headerHeight == nil else { return }
+        let inCamera = HotZoneClickPolicy.contains(point, in: window.frame)
+        if !inCamera { protectsClickSequence = false }
+        let inside = inCamera && NSEvent.pressedMouseButtons == 0 && camera != nil
+        if !inside {
+            cancelHover()
+            return
+        }
+        guard !expectingHover else { return }
+        expectingHover = true
+        wakeDelay = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 36_000_000) } catch { return }
+            guard let self else { return }
+            wakeDelay = nil
+            guard let camera, let current = self.window, current.isVisible, press == nil,
+                  NSEvent.pressedMouseButtons == 0,
+                  HotZoneClickPolicy.contains(NSEvent.mouseLocation, in: current.frame) else {
+                expectingHover = false
+                return
+            }
+            camera.wake.start(at: current.frame, reduced: camera.reduced())
+        }
+    }
+
+    func cancelHover() {
+        wakeDelay?.cancel()
+        wakeDelay = nil
+        if expectingHover && press == nil { studioDrop?.wake.hide() }
+        expectingHover = false
+    }
+
+    var trackingEntry: Bool { press != nil }
+
+    /// A status item can use the same pull without overriding secondary
+    /// clicks, Command-drag rearrangement, or the open panel's toggle.
+    func beginEntry(_ event: NSEvent) -> Bool {
+        guard let drop = activeStudio, headerHeight == nil, let window, let screen = window.screen,
+              !drop.presented(), !drop.pending, !drop.hovering, !drop.receiptVisible,
+              isStatusItem || drop.attached() else { return false }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        guard HotZoneClickPolicy.contains(point, in: captureFrame), screen.visibleFrame.width >= 350 else { return false }
+        wakeDelay?.cancel()
+        wakeDelay = nil
+        expectingHover = false
+        press = PanelEntryPull(origin: captureFrame, visible: screen.visibleFrame, start: point,
+                               primary: drop.primary(), menu: isStatusItem)
+        if !isStatusItem { drop.wake.start(at: window.frame, reduced: drop.reduced()) }
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard HotZoneClickPolicy.shouldActivate(buttonNumber: event.buttonNumber, clickCount: event.clickCount,
+                                                justDismissed: protectsClickSequence) else { return }
+        protectsClickSequence = false
+        if !beginEntry(event) { onActivate?() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard var pull = press, let window, let drop = activeStudio else { return }
+        let last = pull.selection
+        let pointer = window.convertPoint(toScreen: event.locationInWindow)
+        let engaged = pull.engaged
+        pull.track(pointer)
+        press = pull
+        if !engaged && pull.engaged { drop.reserveEntry(true) }
+        if let last, let next = pull.selection, last != next, !drop.reduced(),
+           event.timestamp - lastAlignment >= 0.054 {
+            lastAlignment = event.timestamp
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        drop.wake.follow(pull, reduced: drop.reduced())
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard var pull = press else { return }
+        press = nil
+        defer {
+            if pull.engaged { studioDrop?.reserveEntry(false) }
+            studioDrop?.wake.hide()
+        }
+        guard let window, let drop = activeStudio, !drop.presented(),
+              let slot = pull.release(at: window.convertPoint(toScreen: event.locationInWindow)) else { return }
+        drop.launch(slot)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { cancelHover() }
+        if newWindow == nil, let pull = press {
+            press = nil
+            if pull.engaged { studioDrop?.reserveEntry(false) }
+            studioDrop?.wake.hide(immediately: true)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     func text(from board: NSPasteboard) -> String? {
         let promisedTypes = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
         guard board.types?.contains(where: { $0 == .fileURL || promisedTypes.contains($0) || $0.rawValue == "NSFilenamesPboardType" }) != true,
@@ -35,6 +229,8 @@ final class NotchDropView: NSView {
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if let drop = activeStudio { return updateStudio(sender, drop, preview: true) ? .copy : [] }
+        if headerHeight != nil { return [] }
         if sender.draggingPasteboard.types?.contains(.fileURL) == true {
             capture?.leave()
             guard sender.draggingSourceOperationMask.contains(.copy),
@@ -46,15 +242,32 @@ final class NotchDropView: NSView {
         capture?.hover(); assistantDrop?.enterNotch(sender, origin: self); return .copy
     }
     override func draggingExited(_ sender: NSDraggingInfo?) {
+        if activeStudio != nil || inHeader {
+            if let sender, sequence != sender.draggingSequenceNumber { return }
+            if assistantDrop?.active == true { assistantDrop?.leave() }
+            clearStudio()
+            return
+        }
         if assistantDrop?.active == true { assistantDrop?.leave() }
         else { fileShelf?.leaveNotch(); capture?.leave() }
         sequence = nil; cachedText = nil
     }
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        sender.draggingPasteboard.types?.contains(.fileURL) == true ? fileShelf?.canReceive == true : accepts(sender)
+        if let drop = activeStudio { return updateStudio(sender, drop, preview: false) }
+        if headerHeight != nil { return false }
+        return sender.draggingPasteboard.types?.contains(.fileURL) == true ? fileShelf?.canReceive == true : accepts(sender)
     }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         if let destination = assistantDrop?.session.destination(for: sender.draggingSequenceNumber) { return destination == .notch }
+        if let drop = activeStudio {
+            guard updateStudio(sender, drop, preview: false) else { clearStudio(); return false }
+            let accepted = drop.accept(sequence: sender.draggingSequenceNumber, kind: headerTarget, text: cachedText,
+                                       files: cachedFiles, at: captureFrame)
+            if accepted && assistantDrop?.active == true { assistantDrop?.notchCommitted(sender.draggingSequenceNumber) }
+            clearStudio()
+            return accepted
+        }
+        guard headerHeight == nil else { return false }
         let accepted: Bool
         if sender.draggingPasteboard.types?.contains(.fileURL) == true {
             accepted = fileShelf?.accept(sender, before: nil, fromNotch: true) == true
@@ -65,8 +278,20 @@ final class NotchDropView: NSView {
         if accepted { assistantDrop?.notchCommitted(sender.draggingSequenceNumber) }
         return accepted
     }
-    override func concludeDragOperation(_ sender: NSDraggingInfo?) { capture?.leave(); sequence = nil; cachedText = nil }
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if activeStudio != nil || inHeader {
+            if let sender, sequence != sender.draggingSequenceNumber { return }
+            clearStudio()
+        }
+        else { capture?.leave(); sequence = nil; cachedText = nil }
+    }
     override func draggingEnded(_ sender: NSDraggingInfo) {
+        if activeStudio != nil || inHeader {
+            guard sequence == sender.draggingSequenceNumber else { return }
+            if assistantDrop?.active == true { assistantDrop?.end(sequence: sender.draggingSequenceNumber) }
+            clearStudio()
+            return
+        }
         if assistantDrop?.active == true { assistantDrop?.end(sequence: sender.draggingSequenceNumber) }
         else { fileShelf?.cancel(); capture?.leave() }
         sequence = nil; cachedText = nil

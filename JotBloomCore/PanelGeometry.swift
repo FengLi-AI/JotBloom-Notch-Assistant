@@ -6,17 +6,26 @@ public struct ScreenMetrics: Equatable {
     public let auxiliaryTopLeftArea: CGRect?
     public let auxiliaryTopRightArea: CGRect?
     public let statusBarThickness: CGFloat
+    public let visibleFrame: CGRect
+    public let safeTop: CGFloat
+    public let hasSystemIsland: Bool
 
     public init(
         frame: CGRect,
         auxiliaryTopLeftArea: CGRect?,
         auxiliaryTopRightArea: CGRect?,
-        statusBarThickness: CGFloat
+        statusBarThickness: CGFloat,
+        visibleFrame: CGRect? = nil,
+        safeTop: CGFloat = 0,
+        hasSystemIsland: Bool = false
     ) {
         self.frame = frame
         self.auxiliaryTopLeftArea = auxiliaryTopLeftArea
         self.auxiliaryTopRightArea = auxiliaryTopRightArea
         self.statusBarThickness = statusBarThickness
+        self.visibleFrame = visibleFrame ?? frame
+        self.safeTop = safeTop
+        self.hasSystemIsland = hasSystemIsland
     }
 }
 public enum PanelGeometry {
@@ -38,7 +47,8 @@ public enum PanelGeometry {
     }
 
     public static func physicalNotchFrame(for metrics: ScreenMetrics) -> CGRect? {
-        guard let left = metrics.auxiliaryTopLeftArea,
+        // A system-owned Dynamic Island is never a click, drag or companion target.
+        guard !metrics.hasSystemIsland, let left = metrics.auxiliaryTopLeftArea,
               let right = metrics.auxiliaryTopRightArea else {
             return nil
         }
@@ -77,7 +87,7 @@ public enum PanelGeometry {
 
         return CGRect(
             x: metrics.frame.midX - width / 2,
-            y: metrics.frame.maxY - height,
+            y: (metrics.hasSystemIsland ? metrics.unobstructedTop - 8 : metrics.frame.maxY) - height,
             width: width,
             height: height
         )
@@ -118,6 +128,41 @@ public struct LibraryLayoutMetrics: Equatable {
     public let rows: Int
     public let cardHeight: CGFloat
     public let gap: CGFloat = 8
+
+    /// The collection switcher and filter share one row outside the viewport.
+    /// Round down to whole points to avoid partial lines at the bottom.
+    public init(viewport: CGSize, kind: ContentKind) {
+        showsSidebar = false
+        sidebarReveal = 0
+        sidebarWidth = 0
+        let w = max(1, viewport.width)
+        let h = max(1, viewport.height)
+        gridWidth = w
+        gridHeight = h
+        let preferred: CGFloat
+        let minimum: CGFloat
+        switch kind {
+        case .inspirations:
+            columns = 1
+            preferred = 51
+            minimum = 45
+        case .clipboard:
+            columns = max(1, min(4, Int((w + 8) / 221)))
+            preferred = 83
+            minimum = 72
+        case .prompts:
+            columns = w >= 720 ? 3 : w >= 406 ? 2 : 1
+            preferred = 82
+            minimum = 73
+        case .files:
+            columns = max(1, Int((w + 8) / 102))
+            preferred = 105
+            minimum = 88
+        }
+        let count = max(1, min(Int(((h + 8) / (preferred + 8)).rounded()), Int((h + 8) / (minimum + 8))))
+        rows = count
+        cardHeight = min(preferred + 18, max(minimum, floor((h + 8) / CGFloat(count)) - 8))
+    }
 
     public init(size: CGSize, expanded: Bool, kind: ContentKind) {
         showsSidebar = expanded && size.height > 340 && size.width >= 460
@@ -189,5 +234,45 @@ public struct LibraryLayoutTransition: Equatable {
     }
     public func destination(for kind: LibraryLayoutMetrics.ContentKind) -> LibraryLayoutMetrics {
         end[kind]!
+    }
+}
+
+/// The handle is off-centre. Project the centre of the lifted card, not
+/// the cursor, onto the grid. Measured slots are independent of animations.
+public struct LibraryDropPosition: Equatable, Sendable {
+    public let source: Int64
+    public let target: Int64
+    public let after: Bool
+    public let shifts: [Int64: CGSize]
+    public let landing: CGSize
+
+    public init?(source: Int64, order: [Int64], slots: [Int64: CGRect],
+                 viewport: CGRect, pointer: CGPoint, grip: CGSize) {
+        guard viewport.insetBy(dx: -10, dy: -8).contains(pointer),
+              let from = order.firstIndex(of: source) else { return nil }
+        let center = CGPoint(x: pointer.x - grip.width, y: pointer.y - grip.height)
+        let candidates = slots.filter { $0.value.intersection(viewport).height > 4 }
+        func distance(_ r: CGRect) -> CGFloat {
+            let dx = (center.x - r.midX) / max(1, r.width)
+            let dy = (center.y - r.midY) / max(1, r.height)
+            return dx * dx + dy * dy
+        }
+        guard let match = candidates.min(by: {
+            let a = distance($0.value), b = distance($1.value)
+            return a == b ? $0.key < $1.key : a < b
+        }), let to = order.firstIndex(of: match.key), from != to else { return nil }
+        self.source = source
+        target = match.key
+        after = to > from
+        var offsets: [Int64: CGSize] = [:]
+        let step = to > from ? 1 : -1
+        for i in stride(from: from + step, through: to, by: step) {
+            guard let slot = slots[order[i]], let previous = slots[order[i - step]] else { continue }
+            offsets[order[i]] = CGSize(width: previous.midX - slot.midX, height: previous.midY - slot.midY)
+        }
+        shifts = offsets
+        if let start = slots[source] {
+            landing = CGSize(width: match.value.midX - start.midX, height: match.value.midY - start.midY)
+        } else { landing = .zero }
     }
 }

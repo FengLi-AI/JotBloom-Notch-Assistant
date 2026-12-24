@@ -23,6 +23,40 @@ final class PanelVisibilityCoordinatorTests: XCTestCase {
         XCTAssertFalse(subject.isVisible)
     }
 
+    func testHotkeyRestoresTheParkedRouteThenRefocusesCurrentApp() {
+        let panel = PanelSpy()
+        let first = ApplicationSpy(bundleIdentifier: "dev.first")
+        let current = ApplicationSpy(bundleIdentifier: "dev.current")
+        let provider = FrontmostProviderSpy(applications: [first, current])
+        let subject = PanelVisibilityCoordinator(panel: panel, frontmostApplicationProvider: provider,
+                                                 ownBundleIdentifier: "dev.test")
+        var changes: [Bool] = []
+        subject.onVisibilityChanged = { changes.append($0) }
+        subject.show()
+        panel.isParked = true
+        subject.toggle()
+        XCTAssertTrue(subject.isVisible)
+        XCTAssertFalse(panel.isParked)
+        XCTAssertEqual(panel.presentCallCount, 1)
+        XCTAssertEqual(panel.dismissCallCount, 0)
+        subject.toggle()
+        XCTAssertEqual(changes, [true, false])
+        XCTAssertEqual(first.activateCallCount, 0)
+        XCTAssertEqual(current.activateCallCount, 1)
+    }
+
+    func testClosingParkedStripDoesNotSwitchApplications() {
+        let panel = PanelSpy()
+        let app = ApplicationSpy(bundleIdentifier: "dev.first")
+        let subject = PanelVisibilityCoordinator(panel: panel,
+            frontmostApplicationProvider: FrontmostProviderSpy(application: app), ownBundleIdentifier: "dev.test")
+        subject.show()
+        panel.isParked = true
+        subject.hide()
+        XCTAssertFalse(subject.isVisible)
+        XCTAssertEqual(app.activateCallCount, 0)
+    }
+
     func testRepeatedShowDoesNotReplaceOriginalApplication() {
         let panel = PanelSpy()
         let firstApplication = ApplicationSpy(bundleIdentifier: "com.example.first")
@@ -132,6 +166,8 @@ final class PanelVisibilityCoordinatorTests: XCTestCase {
 
 @MainActor
 private final class PanelSpy: PanelPresenting {
+    var isParked = false
+    func resumeFromStrip() { isParked = false }
     private let presentationSucceeds: Bool
     private(set) var presentCallCount = 0
     private(set) var dismissCallCount = 0

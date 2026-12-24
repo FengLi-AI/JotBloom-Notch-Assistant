@@ -65,7 +65,7 @@ struct AssistantAgentSettingsView: View {
             Text(coordinator.agentAvailability.message).foregroundStyle(BloomTheme.muted)
             if let version = coordinator.agentAvailability.version { Text(version).font(BloomTypography.font(10)).foregroundStyle(BloomTheme.muted) }
             HStack(spacing: 10) {
-                Button(coordinator.checkingAgent ? "检测中…" : "重新检测") { Task { await coordinator.checkAgent() } }.disabled(coordinator.checkingAgent)
+                Button(coordinator.checkingAgent ? "检测中…" : coordinator.agentAvailability.status == .unchecked ? "检测本机 Codex" : "重新检测") { Task { await coordinator.checkAgent() } }.disabled(coordinator.checkingAgent)
                 Button("选择 Codex…") { choose(directory: false) }
                 if !settings.executable.isEmpty { Button("自动查找") { settings.executable = ""; Task { await coordinator.checkAgent() } } }
             }.buttonStyle(BloomButtonStyle())
@@ -83,6 +83,22 @@ struct AssistantAgentSettingsView: View {
             Toggle("安静模式", isOn: $settings.quiet).toggleStyle(BloomToggleStyle())
             Text("不主动弹出助手岛；待处理事项保留刘海微光或菜单栏圆点。任务和提醒照常记录，可随时打开任务列表查看。")
                 .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
+            DisclosureGroup("萌生发现") {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(DiscoveryKind.allCases, id: \.self) { kind in
+                        Toggle(kind.title, isOn: Binding(get: { !settings.discovery.disabled.contains(kind) }, set: { enabled in
+                            if enabled { settings.discovery.disabled.remove(kind) } else { settings.discovery.disabled.insert(kind) }
+                        }))
+                    }
+                    Toggle("全部仅微光", isOn: $settings.discovery.glowOnly)
+                    DatePicker("安静时段开始", selection: reminderTime($settings.discovery.quietStart), displayedComponents: .hourAndMinute)
+                    DatePicker("安静时段结束", selection: reminderTime($settings.discovery.quietEnd), displayedComponents: .hourAndMinute)
+                    Picker("每周回顾", selection: $settings.discovery.reviewWeekday) {
+                        ForEach(1...7, id: \.self) { day in Text("周" + RecurrenceRule.dayNames[day - 1]).tag(day) }
+                    }
+                    DatePicker("回顾时间", selection: reminderTime($settings.discovery.reviewMinute), displayedComponents: .hourAndMinute)
+                }.padding(.top, 6)
+            }.onChange(of: settings.discovery) { _ in Task { await coordinator.refreshDiscoveries() } }
             Text("默认提醒时间").font(BloomTypography.font(13, role: .label))
             DatePicker("截止前一天", selection: reminderTime($settings.reminderDayBefore), displayedComponents: .hourAndMinute)
             DatePicker("截止当天", selection: reminderTime($settings.reminderSameDay), displayedComponents: .hourAndMinute)

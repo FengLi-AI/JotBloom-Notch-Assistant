@@ -6,9 +6,15 @@ public protocol PanelPresenting: AnyObject {
     func present() -> Bool
     func dismiss()
     func prepareForDismissal() -> Bool
+    var isParked: Bool { get }
+    func resumeFromStrip()
 }
 
-public extension PanelPresenting { func prepareForDismissal() -> Bool { true } }
+public extension PanelPresenting {
+    func prepareForDismissal() -> Bool { true }
+    var isParked: Bool { false }
+    func resumeFromStrip() {}
+}
 
 @MainActor
 public protocol ActivatableApplication: AnyObject {
@@ -45,7 +51,15 @@ public final class PanelVisibilityCoordinator {
     }
 
     public func show() {
-        guard !isVisible else { return }
+        if isVisible {
+            guard panel.isParked else { return }
+            // Capture the application the user is now working in. The one
+            // that opened the panel before parking may be minutes out of date.
+            let candidate = frontmostApplicationProvider.frontmostApplication()
+            previousApplication = candidate?.bundleIdentifier == ownBundleIdentifier ? nil : candidate
+            panel.resumeFromStrip()
+            return
+        }
 
         let candidate = frontmostApplicationProvider.frontmostApplication()
         previousApplication = candidate?.bundleIdentifier == ownBundleIdentifier ? nil : candidate
@@ -63,12 +77,13 @@ public final class PanelVisibilityCoordinator {
         guard isVisible else { return }
         guard panel.prepareForDismissal() else { return }
 
+        let fromStrip = panel.isParked
         isVisible = false
         panel.dismiss()
         onVisibilityChanged?(false)
 
         defer { previousApplication = nil }
-        guard restoreFocus,
+        guard restoreFocus, !fromStrip,
               let previousApplication,
               !previousApplication.isTerminated else {
             return
@@ -78,6 +93,6 @@ public final class PanelVisibilityCoordinator {
     }
 
     public func toggle() {
-        isVisible ? hide() : show()
+        if isVisible && !panel.isParked { hide() } else { show() }
     }
 }

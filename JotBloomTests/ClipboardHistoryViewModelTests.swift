@@ -46,6 +46,18 @@ final class ClipboardHistoryViewModelTests: XCTestCase {
         XCTAssertNil(context.viewModel.feedback)
     }
 
+    func testPinnedClickCopiesWithoutHidingAndShowsReceipt() async throws {
+        let item = ClipboardTestFixtures.item(id: 1, text: "copy", copiedAt: 1)
+        let context = makeContext(items: [item])
+        context.viewModel.keepOpenAfterCopy = { true }
+        context.viewModel.onRequestCollapse = { XCTFail("Pinned workspace dismissed") }
+        context.viewModel.start()
+        try await waitUntil { context.viewModel.isReady }
+        context.viewModel.copySelected(collapseAfterCopy: true)
+        try await waitUntil { context.viewModel.copiedItemID == item.id }
+        XCTAssertEqual(context.writer.text, "copy")
+    }
+
     func testCommandCopyKeepsPanelOpenAndFeedbackExpires() async throws {
         let item = ClipboardTestFixtures.item(id: 1, text: "copy", copiedAt: 1)
         let context = makeContext(
@@ -79,6 +91,26 @@ final class ClipboardHistoryViewModelTests: XCTestCase {
 
         XCTAssertEqual(collapseCount, 0)
         XCTAssertNil(context.writer.text)
+    }
+
+    func testImageHandoffOnlyServesTheChosenItemAndLeavesClipboardUntouched() async throws {
+        let item = imageItem(id: 1, copiedAt: 100)
+        let snapshot = Data([2, 4, 6, 8])
+        let context = makeContext(items: [item], imageData: snapshot)
+        context.viewModel.start()
+        try await waitUntil { context.viewModel.isReady }
+        let actual = try await context.viewModel.imageForDrag(item)
+        XCTAssertEqual(actual, snapshot)
+        do {
+            _ = try await context.viewModel.imageForDrag(imageItem(id: 1, copiedAt: 103))
+            XCTFail("Must not read a substituted item")
+        } catch { XCTAssertTrue(error is CocoaError) }
+        context.viewModel.confirmingClear = true
+        do {
+            _ = try await context.viewModel.imageForDrag(item)
+            XCTFail("Cannot fetch a picture during deletion")
+        } catch { XCTAssertTrue(error is CocoaError) }
+        XCTAssertEqual(context.writer.changeCount, 0)
     }
 
     func testImageCopyUsesStoredOriginalData() async throws {

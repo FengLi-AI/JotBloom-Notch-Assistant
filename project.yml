@@ -96,14 +96,17 @@ targets:
         PRODUCT_NAME: 萌生｜JotBloom
         PRODUCT_MODULE_NAME: JotBloom
         EXECUTABLE_NAME: JotBloom
-        MARKETING_VERSION: 1.1.0
-        CURRENT_PROJECT_VERSION: 1112
+        MARKETING_VERSION: 1.2.0
+        CURRENT_PROJECT_VERSION: 1200
         CODE_SIGN_STYLE: Automatic
         ENABLE_APP_SANDBOX: false
         ENABLE_HARDENED_RUNTIME: false
         LD_RUNPATH_SEARCH_PATHS:
           - $(inherited)
           - "@executable_path/../Frameworks"
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: com.jotbloom.mengsheng.studio2.debug
 
   JotBloomTests:
     type: bundle.unit-test

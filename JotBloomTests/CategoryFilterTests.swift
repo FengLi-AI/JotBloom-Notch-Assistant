@@ -25,6 +25,18 @@ final class CategoryFilterTests: XCTestCase {
         model.filter(.article); model.filter(.idea); model.filter(.work)
         for _ in 0..<200 { if model.isReady { break }; try await Task.sleep(nanoseconds: 5_000_000) }
         XCTAssertTrue(model.isReady); XCTAssertEqual(model.filterCategory, .work); XCTAssertTrue(model.items.isEmpty)
+        model.filter(.article)
+        for _ in 0..<200 { if !model.isInitialLoading { break }; try await Task.sleep(nanoseconds: 5_000_000) }
+        let displayed = model.items.map(\.id)
+        XCTAssertFalse(displayed.isEmpty)
+        model.filter(.idea)
+        XCTAssertEqual(model.items.map(\.id), displayed)
+        XCTAssertTrue(model.switchingCategory)
+        model.filter(.work)
+        model.filter(.idea)
+        for _ in 0..<200 { if !model.isInitialLoading { break }; try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertFalse(model.switchingCategory)
+        XCTAssertTrue(model.items.allSatisfy { $0.category == .idea })
         let othersBefore = all.items.map(\.id)
         try await store.reorderLibrary(.inspirations, id: 1, relativeTo: 101, category: .article)
         let sorted = try await store.listInspirationsPage(after: nil, limit: 50, category: .article)

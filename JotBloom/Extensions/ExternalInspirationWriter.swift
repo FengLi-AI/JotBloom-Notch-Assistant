@@ -14,7 +14,8 @@ final class ExternalInspirationWriter {
         self.store = store; self.canWrite = canWrite; self.didSave = didSave
     }
 
-    func save(_ text: String) async throws {
+    @discardableResult
+    func save(_ text: String) async throws -> Int64 {
         guard canWrite() else { throw SettingsError.maintenance }
         let key = UUID(), store = store
         let didSave = didSave
@@ -25,7 +26,7 @@ final class ExternalInspirationWriter {
         }
         pending[key] = task
         defer { pending[key] = nil }
-        _ = try await task.value
+        return try await task.value.id
     }
 
     func drain() async {

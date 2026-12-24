@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Tabler Icons 3.46.0, MIT. Generated from official outline SVGs; vector paths, not raster images.
 struct BloomSymbol: View {
+    @Environment(\.isStudio) private var studio
     let name: String
     var size: CGFloat = 16
     init(_ name: String, size: CGFloat = 16) { self.name = name; self.size = size }
@@ -43,7 +44,9 @@ struct BloomSymbol: View {
     ]
     var body: some View {
         Group {
-            if ["film", "waveform", "archivebox", "doc"].contains(name) {
+            if studio, NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil {
+                StudioGlyph(name, size)
+            } else if ["film", "waveform", "archivebox", "doc"].contains(name) {
                 Image(systemName: name).font(.system(size: size, weight: .regular))
             } else {
                 BloomIconPath(name: Self.aliases[name] ?? name)

@@ -27,6 +27,8 @@ public struct TaskBrief: Codable, Equatable, Sendable {
     public var needsWork: Bool
     public var needsCodex: Bool
     public var needsNetwork: Bool
+    public var initialSearchQuery: String? = nil
+    public var recurrence: RecurrenceRule? = nil
 }
 public struct AssistantMaterial: Codable, Equatable, Identifiable, Sendable {
     public var attachment: AssistantAttachment
@@ -42,7 +44,9 @@ public struct AssistantPlan: Codable, Equatable, Sendable {
     public var dueAt: Int64?
     public var reminders: [Int64]
     /// Missing in pre-v12 plans. Those reminders retain the legacy auto source.
+    public var recurrenceZone: String? = nil
     public var reminderOrigins: [String: AssistantReminderOrigin]? = nil
+    public var memoryChoices: [MemoryChoice]? = nil
     public var materials: [AssistantMaterial]
     public var autoFind = true
     public var allowCodex = false
@@ -59,6 +63,7 @@ public struct TaskScope: Codable, Equatable, Sendable {
     public var autoFind: Bool
     public var allowCodex: Bool
     public var allowNetwork: Bool
+    public var searchEngine: AssistantSearchEngine? = nil
     public var confirmedAnswers: [String]? = nil
     public var permissionMode: String? = nil
     public var workingDirectory: String?
@@ -71,6 +76,8 @@ public struct AssistantReminder: Equatable, Identifiable, Sendable {
     public let fireAt: Int64
     public let state: String
     public var origin: AssistantReminderOrigin = .auto
+    public var recurring = false
+    public var endsSeries = false
 }
 public enum AssistantReminderOrigin: String, Codable, Sendable { case auto, user, explicit, agent }
 
@@ -117,8 +124,9 @@ public struct UnderstandingInput: Sendable {
     public let now: Date
     public let timeZone: TimeZone
     public var questionRounds: Int = 0
+    public var weeklyReview = false
 }
-public enum AssistantIntent: Equatable, Sendable { case chat, task, note(String) }
+public enum AssistantIntent: Equatable, Sendable { case chat, task, reminder(ReminderCommand), incompleteReminder, note(String), memory(MemoryKind,String), reviewMemory, memoryMessage(String) }
 public enum AssistantChatResult { case chat, handled(ChatTurn, noteID: Int64?) }
 
 public enum AssistantDates {
@@ -168,7 +176,8 @@ public enum TaskBriefValidator {
         return Data(value.utf8)
     }
     public static func parse(_ text: String, timeZone: TimeZone = .current) throws -> TaskBrief {
-        let brief = try JSONDecoder().decode(TaskBrief.self, from: json(text))
+        var brief = try JSONDecoder().decode(TaskBrief.self, from: json(text))
+        brief.initialSearchQuery = brief.initialSearchQuery.flatMap { try? SearchQueryValidator.validate($0) }
         try validate(brief, timeZone: timeZone); return brief
     }
     public static func validate(_ brief: TaskBrief, timeZone: TimeZone) throws {
@@ -180,14 +189,45 @@ public enum TaskBriefValidator {
               brief.keywords.count <= 5 else { throw SettingsError.responseInvalid }
         if let date = brief.deadline?.date, AssistantDates.parse(date, timeZone: timeZone) == nil { throw SettingsError.responseInvalid }
         if let time = brief.deadline?.time, AssistantDates.parse("2000-01-01T" + time, timeZone: timeZone) == nil { throw SettingsError.responseInvalid }
+        if let rule = brief.recurrence {
+            guard !brief.needsWork else { throw SettingsError.responseInvalid }
+            try rule.validate(in: timeZone)
+        }
         if let remind = brief.remindAt, AssistantDates.parse(remind, timeZone: timeZone) == nil { throw SettingsError.responseInvalid }
         if brief.deadline?.ambiguous == true && brief.questions.isEmpty { throw SettingsError.responseInvalid }
     }
 }
 public enum IntentResultValidator {
+    struct Result: Decodable {
+        let intent: String; let confidence: String; let noteText: String?; let memoryKind: MemoryKind?; let memoryText: String?
+        let action: String?; let reference: String?; let subject: String?
+    }
     public static func parse(_ text: String, input: String, allowNote: Bool) -> AssistantIntent {
-        struct Result: Decodable { let intent: String; let confidence: String; let noteText: String? }
-        guard let value = try? JSONDecoder().decode(Result.self, from: TaskBriefValidator.json(text)), value.confidence == "high" else { return .chat }
+        guard let value = try? JSONDecoder().decode(Result.self, from: TaskBriefValidator.json(text)) else { return .chat }
+        if allowNote, value.intent == "memory", MemoryLanguage.explicit(input) {
+            if SensitiveTextDetector.matches(input) { return .memoryMessage(MemoryIssue.sensitive.rawValue) }
+            guard value.confidence == "high", let kind = value.memoryKind else { return .note(input) }
+            let quote = value.memoryText ?? ""
+            let body = !quote.isEmpty && input.contains(quote) ? quote : input
+            return body.count <= 200 ? .memory(kind,body) : .note(input)
+        }
+        guard value.confidence == "high" else { return .chat }
+        if value.intent == "reminder", allowNote {
+            // Even a confident classifier cannot turn advice, quoted examples or
+            // explicit negation into authorization to change a real reminder.
+            if input.range(of: #"(?:不要|别|不用|无需|不必)\s*(?:帮我|给我)?\s*(?:取消|撤销|跳过|关闭|关掉|改期|调整|推迟|提前|改到|挪)|(?:怎么|如何|怎样)\s*(?:才能|可以|能)?\s*(?:取消|撤销|跳过|改期|调整|推迟|提前|改到|挪)|[“「『].*(?:取消|撤销|跳过|改期|改到|挪到).*[”」』]"#, options: .regularExpression) != nil {
+                return .chat
+            }
+            guard let action = value.action.flatMap(ReminderCommand.Action.init(rawValue:)) else { return .incompleteReminder }
+            let target: ReminderCommand.Target
+            if value.reference == "named", let subject = value.subject?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !ReminderCommand.normalized(subject).isEmpty, input.localizedCaseInsensitiveContains(subject) {
+                target = .named(subject)
+            } else if value.reference == "previous", value.subject?.isEmpty != false {
+                target = .previous
+            } else { target = .choose }
+            return .reminder(.init(action: action, target: target))
+        }
         if value.intent == "task" { return .task }
         if value.intent == "note", allowNote {
             let note = value.noteText ?? ""

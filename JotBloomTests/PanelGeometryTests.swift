@@ -3,6 +3,14 @@ import XCTest
 @testable import JotBloomCore
 
 final class PanelGeometryTests: XCTestCase {
+    func testDefaultStudioShelfFitsFiveNamedFilesWithoutOverlapping() {
+        let viewport = CGSize(width: 508, height: 148)
+        let layout = LibraryLayoutMetrics(viewport: viewport, kind: .files)
+        XCTAssertEqual(layout.columns, 5)
+        XCTAssertGreaterThanOrEqual((layout.gridWidth - 4 * layout.gap) / 5, 94)
+        XCTAssertLessThanOrEqual(layout.cardHeight, viewport.height)
+    }
+
     func testAdaptiveLibrariesFitCompleteRowsAtEverySupportedScale() {
         for scale in [0.85, 1.0, 1.2] {
             for expanded in [false, true] {

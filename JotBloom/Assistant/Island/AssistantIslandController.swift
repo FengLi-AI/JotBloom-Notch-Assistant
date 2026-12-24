@@ -14,6 +14,8 @@ final class AssistantIslandController {
     var onStateChanged: (() -> Void)?
     var companionWindowNumber: (() -> Int?)?
     var appReducesMotion: () -> Bool = { false }
+    var preferences: () -> PanelPreferences = { PanelPreferences(edition: .classic) }
+    var parkedFrame: () -> CGRect? = { nil }
     var forcedFloating = false
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
     // The device simulator renders this same model inside its own mock desktop.
@@ -23,7 +25,14 @@ final class AssistantIslandController {
 #endif
     var speedMultiplier: Double = 1
     var quiet = false { didSet { reconcileEnvironment() } }
-    var needsIndicator: Bool { queue.hasPending || (quiet && !queue.waiting.isEmpty) }
+    var discoveryGlow = false {
+        didSet {
+            guard oldValue != discoveryGlow else { return }
+            if model.stage == .glow || model.stage == .hidden { rest() }
+            onPendingChanged?(needsIndicator)
+        }
+    }
+    var needsIndicator: Bool { discoveryGlow || queue.hasPending || (quiet && !queue.waiting.isEmpty) }
     private var compactGeometry = IslandGeometry(width: 280, height: 72, bottomRadius: 20, shoulderRadius: 15)
     private var baseGeometry = IslandGeometry(width: 180, height: 32, bottomRadius: 10, shoulderRadius: 4)
     private var timers: [String: Task<Void, Never>] = [:]
@@ -52,7 +61,8 @@ final class AssistantIslandController {
     }
 
     func start() {
-        locate(); model.geometry = baseGeometry
+        refreshAppearance()
+        model.geometry = baseGeometry
         gate.start()
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged,
                                           .leftMouseDown, .rightMouseDown, .scrollWheel]
@@ -134,13 +144,15 @@ final class AssistantIslandController {
 
     func refreshAppearance() {
         let previousReduction = model.reduced, previousFloating = model.floating, previousFrame = panel.frame
+        let changed = model.studio != (preferences().edition == .modern)
+        if changed { model.studio = preferences().edition == .modern; measuredCard = nil }
         model.reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || appReducesMotion()
         // Re-anchoring is an environment change, not an animated window resize.
         locate()
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         if previewDisplay != nil, model.stage == .hidden { model.geometry = baseGeometry }
 #endif
-        guard previousReduction != model.reduced || previousFloating != model.floating || previousFrame != panel.frame else { return }
+        guard changed || previousReduction != model.reduced || previousFloating != model.floating || previousFrame != panel.frame else { return }
         model.offsetY = model.floating && (model.stage == .compact || model.stage == .expanded) ? floatingOffset : 0
         if model.stage == .compact || model.stage == .expanded {
             model.geometry = geometry(for: model.stage)
@@ -160,7 +172,7 @@ final class AssistantIslandController {
             model.surfaceOpacity = disappearsWhenClosed ? 0 : 1
             showWindow()
         }
-        let width = (content.compactLabel as NSString).size(withAttributes: [.font: BloomTypography.nsFont(12, role: .label)]).width + 65
+        let width = (content.compactLabel as NSString).size(withAttributes: [.font: BloomTypography.nsFont(12, role: .label)]).width + (model.studio ? 78 : 65)
         compactGeometry.width = min(360, max(280, width))
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         if previewDisplay == .camera { compactGeometry.width = 360 }
@@ -258,6 +270,22 @@ final class AssistantIslandController {
     private func geometry(for stage: IslandStage) -> IslandGeometry {
         if stage == .compact {
             var result = compactGeometry
+            if model.studio {
+                result.studio = true
+                if !model.floating, let current = queue.current?.content, current.sourceLabel != nil {
+                    result.width = min(510, model.notchSize.width + 206)
+                    result.height = max(38, model.notchSize.height + 5)
+                    result.bottomRadius = 27
+                    result.shoulderRadius = 11
+                } else {
+                    result.bottomRadius = model.floating ? 22 : 26
+                    if model.floating {
+                        result.width = min(384, max(188, ceil(((queue.current?.content.compactLabel ?? "") as NSString)
+                            .size(withAttributes: [.font: BloomTypography.nsFont(13, role: .label)]).width) + 84))
+                        result.height = 44
+                    }
+                }
+            }
             if hovered && !model.reduced { result.width *= 1.02; result.height *= 1.02 }
             return result
         }
@@ -268,14 +296,20 @@ final class AssistantIslandController {
             if previewDisplay == .camera { topInset = IslandLayout.cameraClearance }
 #endif
             if measuredCard?.content != content || measuredCard?.topInset != topInset {
-                let card = IslandExpandedCard(content: content, topInset: topInset, onAction: { _ in })
+                let card = IslandExpandedCard(content: content, topInset: topInset, studio: model.studio, onAction: { _ in })
                 let host = NSHostingView(rootView: card)
                 measuredCard = (content, topInset, host.fittingSize.height)
             }
-            return IslandGeometry(width: IslandLayout.cardWidth,
+            var result = IslandGeometry(width: IslandLayout.cardWidth,
                                   height: model.notchSize.height + (measuredCard?.height ?? 0),
                                   bottomRadius: model.floating ? IslandLayout.floatingCardRadius : IslandLayout.attachedCardRadius,
                                   shoulderRadius: model.floating ? 0 : 15)
+            if model.studio {
+                result.studio = true
+                result.bottomRadius = 32
+                result.shoulderRadius = model.floating ? 0 : 11
+            }
+            return result
         }
         return baseGeometry
     }
@@ -300,17 +334,23 @@ final class AssistantIslandController {
         floatingOffset = 6
         guard let screen = ScreenLocator.screenUnderMouse() else { return }
         let metrics = ScreenLocator.metrics(for: screen)
-        let notch = forcedFloating ? nil : PanelGeometry.physicalNotchFrame(for: metrics)
+        let anchor = PanelAnchor.resolve(metrics, placement: preferences().effectivePlacement)
+        let strip = parkedFrame().flatMap { metrics.frame.intersects($0) ? $0 : nil }
+        let notch = forcedFloating || strip != nil || anchor != .notch ? nil : PanelGeometry.physicalNotchFrame(for: metrics)
         model.floating = notch == nil
         model.notchSize = notch?.size ?? .zero
         // Fixed maximum canvas leaves room for the L3 spring overshoot. Never animated.
         let canvas = CGSize(width: 520, height: (notch?.height ?? 0) + 270)
-        let top = notch?.maxY ?? (screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness))
-        let next = CGRect(x: (notch?.midX ?? screen.frame.midX) - canvas.width / 2, y: top - canvas.height,
-                          width: canvas.width, height: canvas.height)
+        // The content has a 6 pt inset inside its transparent panel. Leave
+        // the same 9 pt gap as the main workspace below a system island.
+        let top = notch?.maxY ?? (metrics.unobstructedTop - (anchor == .island ? 3 : 0))
+        let next = strip.map { PanelLayout.notificationFrame(size: canvas, strip: $0, metrics: metrics) }
+            ?? CGRect(x: (notch?.midX ?? screen.frame.midX) - canvas.width / 2, y: top - canvas.height,
+                      width: canvas.width, height: canvas.height)
         if panel.frame != next { panel.setFrame(next, display: true) }
         baseGeometry = IslandGeometry(width: notch?.width ?? 40, height: notch?.height ?? 40,
                                       bottomRadius: notch == nil ? 20 : 10, shoulderRadius: notch == nil ? 0 : 4)
+        baseGeometry.studio = model.studio
         compactGeometry.height = (notch?.height ?? 0) + 40
         compactGeometry.shoulderRadius = notch == nil ? 0 : 15
         model.hitRegion.notch = notch.map { CGRect(x: $0.minX - next.minX, y: 0, width: $0.width, height: $0.height) }

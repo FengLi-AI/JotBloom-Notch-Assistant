@@ -3,6 +3,7 @@ import JotBloomCore
 import SwiftUI
 
 struct SettingsControls: View {
+    @Environment(\.isStudio) private var studio
     @ObservedObject var model: SettingsViewModel
     let section: String
     @State private var removingKey: ModelSlot?
@@ -54,19 +55,24 @@ struct SettingsControls: View {
             }
             card {
                 Toggle("文件拖入中转站", isOn: Binding(get: { model.value.fileShelfEnabled }, set: model.setFileShelfEnabled))
-                note("将本地文件拖到刘海或中转站，只保存引用，不复制原文件。")
+                note(studio ? "把文件拖到中转站或菜单栏图标下的存放区。只保存引用，原文件位置不变。" : "将本地文件拖到刘海或中转站，只保存引用，不复制原文件。")
                 Toggle("菜单栏显示图标", isOn: Binding(get: { model.value.showMenuBarIcon }, set: model.setMenuVisible))
-                note("图标太多看不到时，用 \(model.value.shortcut.label) 呼出，再用齿轮进入设置；⌘Q 可退出。")
+                note(studio ? "按 \(model.value.shortcut.label) 唤起，⌘, 打开设置，⌘Q 退出。" : "图标太多看不到时，用 \(model.value.shortcut.label) 呼出，再用齿轮进入设置；⌘Q 可退出。")
             }
             card {
-                Toggle("开机自动启动", isOn: Binding(get: { model.loginEnabled }, set: model.setLogin))
-                note(model.loginStatus)
-                Button("打开系统登录项设置") { SMLoginSettings.open() }
-                note("测试构建放在临时目录时不能开启，请先将 App 放到稳定位置。")
+                if BloomInstall.isPreview {
+                    Text("独立体验版").font(.system(size: 13, weight: .medium))
+                    note("资料与正式版分开保存。不开机自启，接口密钥仅在本次运行中有效。")
+                } else {
+                    Toggle("开机自动启动", isOn: Binding(get: { model.loginEnabled }, set: model.setLogin))
+                    note(model.loginStatus)
+                    Button("打开系统登录项设置") { SMLoginSettings.open() }
+                    note("测试构建放在临时目录时不能开启，请先将 App 放到稳定位置。")
+                }
             }
             card {
                 Text("使用说明").font(BloomTypography.font(12, role: .label))
-                Button("重新查看首次引导") { model.reopenOnboarding() }
+                Button(studio ? "查看使用指南" : "重新查看首次引导") { model.reopenOnboarding() }
             }
             }
         }.toggleStyle(BloomToggleStyle())
@@ -127,16 +133,24 @@ struct SettingsControls: View {
 
     private var storage: some View {
         card {
+            if BloomInstall.isPreview {
+                Text("独立体验空间").font(.system(size: 13, weight: .medium))
+                note("体验数据保存在本机专用目录。为保护正式版资料，体验版不提供迁移或重新定位。")
+            } else {
             Text("更改保存位置").font(BloomTypography.font(12, role: .label))
             note("在所选文件夹下创建独立的 JotBloom 目录，复制并校验已有记录和图片后切换。旧目录保留迁移前副本，新内容只写入新位置。")
             if let usage = model.usage { note("当前数据库与图片约 \(Self.bytes(usage.diskBytes))，另含已有升级备份。迁移前会再次检查目标空间。") }
             Button("选择新位置并迁移…") { selectDirectory() }
             note("不合并已有库，不支持网络卷或云同步。迁移期间暂停写入，完成后自动恢复。")
+            }
         }
     }
 
     private var ai: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if BloomInstall.isPreview {
+                note("独立体验版不会读取正式版密钥。这里填写的密钥仅本次运行有效，退出即清除。")
+            }
             modelCard(.main)
             card {
                 Toggle("辅助模型复用主模型地址与密钥", isOn: Binding(get: { model.value.auxiliaryUsesMain }, set: model.setAuxiliaryUsesMain)).toggleStyle(BloomToggleStyle())
@@ -151,8 +165,10 @@ struct SettingsControls: View {
                 note("助手：主动发送时传递消息与必要上下文。整理成灵感：仅发送当前会话选取的已完成轮次，生成预览，确认后才保存。")
                 note("不填 Key 也能使用本地记录、提示词、剪贴板和搜索。以上 AI 请求可能按服务商规则计费。")
             }
-            note("打开本页不读取密钥。测试、对话和后台任务不自动弹系统密码框；访问异常时请查看对应模型的密钥访问帮助。辅助模型独立配置时，请也测试辅助模型。更改主模型配置或密钥会停止当前回复并保留已收到的内容。")
-            note("密钥仅在系统钥匙串持久保存；会话内存副本不写入文件，退出后不保留。测试只发送固定短句，可能按服务商计费，不发送你的灵感和剪贴板内容。")
+            if !BloomInstall.isPreview {
+                note("打开本页不读取密钥。测试、对话和后台任务不自动弹系统密码框；访问异常时请查看对应模型的密钥访问帮助。辅助模型独立配置时，请也测试辅助模型。更改主模型配置或密钥会停止当前回复并保留已收到的内容。")
+                note("密钥仅在系统钥匙串持久保存；会话内存副本不写入文件，退出后不保留。连接测试和助手能力自检使用内置样例，按所选模型服务的规则计费。")
+            }
         }
     }
     private func modelCard(_ slot: ModelSlot) -> some View {
@@ -165,7 +181,7 @@ struct SettingsControls: View {
             if slot == .main || !model.value.auxiliaryUsesMain {
                 HStack { Text("API Key"); Spacer(); note(model.keyDisplayStatus(slot)) }
                 SecureField("输入新密钥以替换，留空保留原密钥", text: Binding(get: { model.keyInputs[slot] ?? "" }, set: { model.keyInputs[slot] = $0; model.configurationEdited() }))
-                    .textFieldStyle(.plain).padding(10).background(BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+                    .textFieldStyle(.plain).padding(10).background(studio ? StudioPalette.page : BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
                     .onSubmit { model.saveKey(slot) }.accessibilityLabel("\(slot == .main ? "主" : "辅助")模型新 API Key")
                 HStack {
                     Button("更新密钥") { model.saveKey(slot) }.disabled((model.keyInputs[slot] ?? "").isEmpty || model.readingCredential || !model.testing.isEmpty)
@@ -173,14 +189,17 @@ struct SettingsControls: View {
                 }
             }
             let effective = model.previewConfiguration(for: slot)
-            credentialRecoveryHelp(slot, credentialSlot: effective.credentialSlot)
+            if !BloomInstall.isPreview { credentialRecoveryHelp(slot, credentialSlot: effective.credentialSlot) }
             note("测试目标：\(effective.configuration.baseURL.isEmpty ? "尚未配置" : effective.configuration.baseURL)\n凭证来源：\(effective.credentialSlot == .main ? "主模型" : "辅助模型")")
             HStack {
-                Button(model.testing.contains(slot) ? "正在测试…" : "测试连接") { model.testConnection(slot) }.disabled(model.readingCredential || !model.testing.isEmpty)
+                Button("测试连接") { model.testConnection(slot) }.disabled(model.readingCredential || !model.testing.isEmpty)
+                Button("检查助手能力") { model.testConnection(slot, checkCapability: true) }
+                    .disabled(model.readingCredential || !model.testing.isEmpty)
                 if model.testing.contains(slot) { Button("取消") { model.cancelTests() } }
             }
+            note("能力自检会向此模型发送 10 个固定样例，可能产生少量模型费用。")
             if let result = model.connectionStatus[slot] { note(result) }
-            if model.credentialHelp.contains(slot) {
+            if model.credentialHelp.contains(slot), !BloomInstall.isPreview {
                 note("本次未能读取密钥，没有发送测试请求。未配置时请填写 API Key；已有旧密钥时请展开“密钥访问帮助”，原密钥不会自动删除。")
             }
         }
@@ -201,7 +220,7 @@ struct SettingsControls: View {
             Text(title).foregroundStyle(BloomTheme.muted)
             TextField(title, text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = $0; model.configurationEdited() }), onEditingChanged: { editing in if !editing { _ = model.commitModelEdits() } })
                 .onSubmit { _ = model.commitModelEdits() }
-                .textFieldStyle(.plain).padding(10).background(BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+                .textFieldStyle(.plain).padding(10).background(studio ? StudioPalette.page : BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityLabel(title)
         }
     }

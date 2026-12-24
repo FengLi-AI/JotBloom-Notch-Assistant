@@ -131,7 +131,8 @@ final class SettingsViewModel: ObservableObject {
     func restoreDefaultShortcut() {
         guard !busy else { return }
         recordingShortcut = false
-        if setShortcut(.standard) { feedback = "已恢复默认快捷键：\(Shortcut.standard.label)" }
+        let shortcut = BloomInstall.isPreview ? BloomInstall.previewShortcut : .standard
+        if setShortcut(shortcut) { feedback = "已恢复默认快捷键：\(shortcut.label)" }
     }
     func setMonitoring(_ enabled: Bool) {
         run { [self] in
@@ -253,7 +254,7 @@ final class SettingsViewModel: ObservableObject {
             try await credentials.write(secret, slot: slot)
             if slot == .main { onMainAIConfigurationChanged?(); onMainAIConfigurationReady?() }
             keyMasks[slot] = ModelEndpoint.maskedKey(secret)
-            keyInputs[slot] = ""; configurationEdited(); feedback = "密钥已保存到系统钥匙串。"
+            keyInputs[slot] = ""; configurationEdited(); feedback = BloomInstall.isPreview ? "密钥已更新，退出体验版后清除。" : "密钥已保存到系统钥匙串。"
         }
     }
     func removeKey(_ slot: ModelSlot) {
@@ -296,9 +297,12 @@ final class SettingsViewModel: ObservableObject {
             }
         }
     }
-    func testConnection(_ slot: ModelSlot) {
-        guard !busy, !readingCredential, testing.isEmpty, commitModelEdits() else { return }
-        let effective = value.resolvedConfiguration(for: slot)
+    func testConnection(_ slot: ModelSlot, checkCapability: Bool = false) {
+        guard !busy, !readingCredential, testing.isEmpty else { return }
+        // A capability probe only inspects the selected model. Saving settings
+        // here could resume unrelated tasks waiting for a new model configuration.
+        if !checkCapability && !commitModelEdits() { return }
+        let effective = previewConfiguration(for: slot)
         // Reject incomplete configuration before asking the system for credentials.
         do {
             _ = try ModelEndpoint.normalize(effective.configuration.baseURL)
@@ -308,7 +312,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         let expected = revision
-        testing.insert(slot); connectionStatus[slot] = "正在测试…"
+        testing.insert(slot); connectionStatus[slot] = checkCapability ? "正在准备助手自检…" : "正在测试连接…"
         // Authorization and the ensuing network request form one protected UI operation.
         // Hold the guard until the result/error is published, not only until Keychain returns.
         let systemInteraction = onSystemInteraction
@@ -319,20 +323,35 @@ final class SettingsViewModel: ObservableObject {
                 guard let self else { return }
                 let key = try await readTestCredential(effective.credentialSlot)
                 guard let key else { throw SettingsError.missingKey }
-                let result = try await tester.test(configuration: effective.configuration, key: key)
+                let summary: String
+                if checkCapability {
+                    let report = try await ModelSelfCheck().run(configuration: effective.configuration, key: key) { [weak self] index, label in
+                        await self?.showSelfCheckProgress(slot: slot, revision: expected, index: index, label: label)
+                    }
+                    summary = report.summary
+                } else {
+                    let result = try await tester.test(configuration: effective.configuration, key: key)
+                    summary = "连接成功 · \(Int(result.elapsedMilliseconds))ms · \(result.attempts) 次请求"
+                        + (result.totalTokens.map { " · \($0) tokens" } ?? " · 服务未提供用量")
+                }
                 guard revision == expected, !Task.isCancelled else { return }
-                connectionStatus[slot] = "连接成功 · \(Int(result.elapsedMilliseconds))ms · \(result.attempts) 次请求"
-                    + (result.totalTokens.map { " · \($0) tokens" } ?? " · 服务未提供用量")
+                connectionStatus[slot] = summary
                 credentialHelp.remove(slot)
-                if effective.credentialSlot == .main { onMainAIConfigurationReady?() }
+                if !checkCapability, effective.credentialSlot == .main { onMainAIConfigurationReady?() }
             } catch {
                 guard let self, revision == expected, !Task.isCancelled else { return }
-                connectionStatus[slot] = (error as? SettingsError)?.localizedDescription ?? "连接失败，请检查配置。"
+                let reason = (error as? SettingsError)?.localizedDescription ?? "连接失败，请检查网络和接口配置。"
+                connectionStatus[slot] = (checkCapability ? "自检未完成。" : "") + reason
                 if let error = error as? SettingsError, error.isCredentialIssue { credentialHelp.insert(slot) }
             }
             self?.testing.remove(slot); self?.connectionTasks.removeValue(forKey: slot)
         }
     }
+    private func showSelfCheckProgress(slot: ModelSlot, revision expected: Int, index: Int, label: String) {
+        guard revision == expected, !Task.isCancelled else { return }
+        connectionStatus[slot] = "检查中 · \(index)/10 · \(label)"
+    }
+
     func cancelTests() {
         revision += 1
         if let recoveryTask { recoveryTask.cancel(); feedback = "已取消恢复，原有密钥保持不变。" }

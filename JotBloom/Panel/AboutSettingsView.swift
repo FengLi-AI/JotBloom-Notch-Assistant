@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AboutSettingsView: View {
     @Environment(\.openURL) private var openURL
+    @Environment(\.isStudio) private var studio
     @State private var checking = false
     @State private var message = "点击检查是否有新版本。"
     @State private var available: AvailableRelease?
@@ -13,10 +14,18 @@ struct AboutSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             card {
-                BloomActionLabel(title: "萌生 · JotBloom", symbol: "leaf").font(BloomTypography.font(22, role: .label))
-                    .foregroundStyle(BloomTheme.text)
+                if studio {
+                    HStack(spacing: 11) {
+                        StudioMark(side: 29)
+                        Text("萌生").font(.system(size: 24, weight: .semibold))
+                        Text("JotBloom").font(.system(size: 17, weight: .medium)).foregroundStyle(StudioPalette.secondary)
+                    }.padding(.bottom, 7)
+                } else {
+                    BloomActionLabel(title: "萌生 · JotBloom", symbol: "leaf").font(BloomTypography.font(22, role: .label))
+                        .foregroundStyle(BloomTheme.text)
+                }
                 Text("给闪过的想法，一点空间。")
-                    .font(BloomTypography.font(16, role: .label)).foregroundStyle(BloomTheme.blue)
+                    .font(BloomTypography.font(16, role: .label)).bloomLinkTone()
                     .fixedSize(horizontal: false, vertical: true)
                 Text("记下来，然后继续手头的事。")
                     .font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
@@ -24,6 +33,13 @@ struct AboutSettingsView: View {
                     .buttonStyle(BloomButtonStyle())
             }
             card {
+#if JOTBLOOM_POLISH
+                Text("萌生 2.0 精修版").font(BloomTypography.font(13, role: .label))
+                Text("此版本使用独立资料库。首次打开时提供的剪贴板内容、文件和对话均为本地示例，删除后不会自动补回。")
+                    .font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("基础版本 \(version) · 构建号 \(build)").font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
+#else
                 Text("版本 \(version)").font(BloomTypography.font(13, role: .label))
                 Text("构建号 \(build)").font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
                 HStack(spacing: 10) {
@@ -39,6 +55,7 @@ struct AboutSettingsView: View {
                 Text("检查时连接 GitHub；下载后由你安装。")
                     .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
                 Button("打开版本页面 ↗") { openURL(ReleaseChecker.releasesURL) }.buttonStyle(BloomButtonStyle())
+#endif
             }
             card {
                 Text("作者").font(BloomTypography.font(13, role: .label))
@@ -46,7 +63,6 @@ struct AboutSettingsView: View {
                 contact("邮箱", "qq204407676@gmail.com", url: "mailto:qq204407676@gmail.com")
                 contact("微信", "feNgL1999_")
                 contact("小红书", "FengLiAi · 个人主页 ↗", url: "https://www.xiaohongshu.com/user/profile/69b6dd97000000003303a64d")
-                contact("抖音号", "N24642464（在抖音内搜索）")
                 Text("遇到 Bug 或有功能建议，欢迎通过以上方式联系作者。谢谢你帮助萌生变得更好。")
                     .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -81,7 +97,7 @@ struct AboutSettingsView: View {
             Text(label).font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
             if let url {
                 Button { visit(url) } label: {
-                    Text(value).font(BloomTypography.font(12)).foregroundStyle(BloomTheme.blue)
+                    Text(value).font(BloomTypography.font(12)).bloomLinkTone()
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 }.buttonStyle(.plain)
             } else {

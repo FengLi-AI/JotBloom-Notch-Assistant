@@ -8,6 +8,7 @@ final class JotBloomCompanionExtension: NSObject, ApplicationExtending {
     private var controller: CompanionController?
     required override init() { super.init() }
     var settingsTitle: String { "小伙伴" }
+    var allowsPanelCapture: Bool { controller?.captureEnabled == true }
     var settingsView: AnyView {
         if let controller { return AnyView(CompanionSettingsView(model: controller)) }
         return AnyView(Text("小伙伴暂未启动"))
@@ -26,6 +27,7 @@ final class JotBloomCompanionExtension: NSObject, ApplicationExtending {
         }
 #endif
     }
+    func screenLayoutDidChange() { controller?.refreshEnvironment() }
     func panelVisibilityDidChange(_ visible: Bool) { controller?.panelChanged(visible) }
     func captureFeedback(_ event: CaptureFeedbackEvent) { controller?.captureFeedback(event) }
     func openSettings() { controller?.openSettings() }
@@ -38,13 +40,30 @@ final class JotBloomCompanionExtension: NSObject, ApplicationExtending {
 @MainActor
 final class CompanionController: NSObject, ObservableObject {
     static let characters = [("chuichui", "垂垂"), ("yuntuan", "云团"), ("dujiao", "嘟角"), ("momo", "墨墨"), ("lili", "栗栗"), ("mumu", "暮暮")]
+    @Published var menuCompanion: Bool { didSet { persist(); refreshEnvironment() } }
+    @Published private(set) var menuAvailable = false
+    var usesMenuBar: Bool { !hasNotch && menuCompanion && menuAvailable }
     @Published var enabled: Bool { didSet { persist(); reconcile() } }
     @Published var resident: Bool { didSet { persist(); configure() } }
     @Published var backdrop: Bool { didSet { persist(); configure() } }
     @Published var frequency: Double { didSet { persist(); engine?.action("frequency", frequency) } }
     @Published var preset: String { didSet { persist() } }
     @Published var captureEnabled: Bool { didSet { persist(); refreshCapture() } }
-    @Published var codexEnabled: Bool { didSet { persist(); refreshCodex() } }
+    @Published var codexEnabled: Bool {
+        didSet {
+            codexIndependent = codexEnabled && studio
+            persist()
+            refreshCodex()
+        }
+    }
+    // An older opt-in explicitly depended on a visible pet. Keep that
+    // promise until the user enables the new independent switch.
+    private var codexIndependent: Bool
+    private var studio = false
+    var studioReminders: Bool {
+        get { codexEnabled && (enabled || codexIndependent) }
+        set { codexEnabled = newValue }
+    }
     @Published var codexDirectory: String { didSet { persist(); refreshCodex() } }
     @Published private(set) var captureStatus: String?
     @Published private(set) var codexStatus = "未开启完成提醒"
@@ -76,14 +95,16 @@ final class CompanionController: NSObject, ObservableObject {
         // Explicit smoke checks use isolated preferences.
         defaults = context.defaults
         let settings = defaults.dictionary(forKey: preferenceKey) ?? [:]
-        enabled = settings["enabled"] as? Bool ?? true
+        menuCompanion = settings["menuCompanion"] as? Bool ?? false
+        enabled = settings["enabled"] as? Bool ?? false
         resident = settings["resident"] as? Bool ?? true
         backdrop = settings["backdrop"] as? Bool ?? true
         frequency = min(100, max(0, settings["frequency"] as? Double ?? 50))
         let saved = settings["preset"] as? String ?? "chuichui"
         preset = Self.characters.contains { $0.0 == saved } ? saved : "chuichui"
         captureEnabled = settings["capture"] as? Bool ?? true
-        codexEnabled = settings["codex"] as? Bool ?? true
+        codexEnabled = settings["codex"] as? Bool ?? false
+        codexIndependent = settings["independentCodex"] as? Bool ?? false
         codexDirectory = settings["codexDirectory"] as? String ?? ProcessInfo.processInfo.environment["CODEX_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex").path
         super.init()
     }
@@ -106,8 +127,17 @@ final class CompanionController: NSObject, ObservableObject {
         capture.received = { [weak self] in self?.receiveEvent("receive") }
         capture.statusChanged = { [weak self] value in self?.captureStatus = value }
         self.capture = capture
-        codex.onCompletion = { [weak self] _ in self?.receiveEvent("notify") }
+        codex.onCompletion = { [weak self] event in
+            guard let self, codexWatching, !stopped else { return }
+            if studio { context.notifyCodexCompletion(event.host.activitySource) }
+            else { receiveEvent("notify") }
+        }
         codex.onForeground = { [weak self] value in self?.engine?.action("foreground", value) }
+        codex.onReturnToHost = { [weak self] bundle in
+            guard let self, studio else { return }
+            let sources = [CodexHost.desktop, .vscode, .terminal].filter { $0.bundleIDs.contains(bundle) }
+            if !sources.isEmpty { context.clearCodexCompletions(Set(sources.map(\.activitySource))) }
+        }
         codex.onStatus = { [weak self] value in self?.codexStatus = value }
 #if DEBUG
         codex.onDecision = { [weak self] event, allowed in
@@ -145,14 +175,15 @@ final class CompanionController: NSObject, ObservableObject {
         environmentTimer?.invalidate(); environmentTimer = nil
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
+        context.showMenuCompanion(nil)
         overlay?.orderOut(nil); overlay?.close(); overlay = nil; engine = nil
-        capture?.stop(); capture = nil; codex.stop(); codexWatching = false
+        capture?.stop(); capture = nil; stopCodex()
     }
 
     private func persist() {
-        defaults.set(["enabled": enabled, "resident": resident, "backdrop": backdrop,
+        defaults.set(["enabled": enabled, "resident": resident, "backdrop": backdrop, "menuCompanion": menuCompanion,
                       "frequency": frequency, "preset": preset, "capture": captureEnabled,
-                      "codex": codexEnabled, "codexDirectory": codexDirectory], forKey: preferenceKey)
+                      "independentCodex": codexIndependent, "codex": codexEnabled, "codexDirectory": codexDirectory], forKey: preferenceKey)
     }
 
     private func updateReduction() {
@@ -167,8 +198,15 @@ final class CompanionController: NSObject, ObservableObject {
         engine?.action("panel", context.isPanelVisible())
     }
 
-    private func refreshEnvironment() {
-        hasNotch = overlay?.locate() ?? false
+    func refreshEnvironment() {
+        let preferences = PanelPreferencesStore(defaults: defaults).load()
+        if studio && preferences.edition != .modern { context.clearCodexCompletions(Set(IslandContent.CodexSource.allCases)) }
+        studio = preferences.edition == .modern
+        capture?.feedback.stage.studio = studio
+        hasNotch = !preferences.reservesSystemIsland && (overlay?.locate() ?? false)
+        menuAvailable = preferences.edition == .modern && context.menuVisible()
+        if !hasNotch { overlay?.orderOut(nil) }
+        if !usesMenuBar { context.showMenuCompanion(nil) }
         if let overlay, hasNotch { capture?.locate(overlay.notch) }
         isFullScreen = FullScreenDetector().currentState() == .fullScreen
         reconcile()
@@ -185,6 +223,16 @@ final class CompanionController: NSObject, ObservableObject {
         updateReduction()
         refreshCapture()
         refreshCodex()
+        if studio && !enabled {
+            timer?.invalidate()
+            timer = nil
+            interval = 0
+            context.showMenuCompanion(nil)
+            overlay?.orderOut(nil)
+            engine = nil
+            issue = nil
+            return
+        }
         if engine == nil {
             do {
                 engine = try NativeCompanionEngine(resident: resident, backdrop: backdrop, frequency: frequency, reduced: reduced)
@@ -196,7 +244,8 @@ final class CompanionController: NSObject, ObservableObject {
         }
         // Settings still need character thumbnails when the pet is disabled or
         // the notebook is connected in closed-display mode. No timer runs then.
-        guard enabled, hasNotch, !sleeping, !screenSleeping, !sessionInactive, !isFullScreen else {
+        guard enabled, hasNotch || usesMenuBar, !sleeping, !screenSleeping, !sessionInactive, !isFullScreen else {
+            context.showMenuCompanion(nil)
             timer?.invalidate(); timer = nil; interval = 0; overlay?.orderOut(nil)
             return
         }
@@ -204,7 +253,9 @@ final class CompanionController: NSObject, ObservableObject {
         if timer == nil { lastTime = ProcessInfo.processInfo.systemUptime; setInterval(1.0 / 60) }
     }
 
-    private func setInterval(_ value: Double) {
+    private func setInterval(_ requested: Double) {
+        // Limit tiny menu-bar frames independently of the 60 Hz notch stage.
+        let value = usesMenuBar ? max(requested, reduced ? 1.0 / 8 : 1.0 / 16) : requested
         guard interval != value || timer == nil else { return }
         timer?.invalidate(); interval = value
         let next = Timer(timeInterval: value, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
@@ -223,12 +274,16 @@ final class CompanionController: NSObject, ObservableObject {
         }
         guard let overlay, let engine else { return }
         let cursor = NSEvent.mouseLocation
-        let gaze = CGPoint(x: (cursor.x - overlay.frame.midX) / 160, y: (overlay.frame.midY - cursor.y) / 160)
+        let gaze = usesMenuBar ? CGPoint.zero : CGPoint(x: (cursor.x - overlay.frame.midX) / 160, y: (overlay.frame.midY - cursor.y) / 160)
         guard let frame = engine.frame(dt: dt, preset: preset, gaze: gaze), engine.lastError == nil else {
+            context.showMenuCompanion(nil)
             issue = "小伙伴暂时停下了，请重新打开萌生。"
             timer?.invalidate(); timer = nil; interval = 0; overlay.orderOut(nil); return
         }
-        overlay.update(frame)
+        if usesMenuBar {
+            let visible = frame.text("phase") != "hidden" && frame.number("opacity") > 0.35 && !context.isPanelVisible()
+            context.showMenuCompanion(visible ? CompanionRasterizer.render(frame.commands) : nil)
+        } else { overlay.update(frame) }
         let resting = ["sleep", "tired"].contains(frame.text("mood")) && frame.text("phase") == "active" && frame.number("elapsed") > 2
         setInterval(frame.text("phase") == "hidden" ? 0.25 : reduced ? 1.0 / 15 : resting ? 1.0 / 24 : frame.text("phase") == "idle" ? 1.0 / 30 : 1.0 / 60)
     }
@@ -273,11 +328,18 @@ final class CompanionController: NSObject, ObservableObject {
         capture?.presentationAllowed = captureEnabled && hasNotch && !context.isPanelVisible() && !sleeping && !screenSleeping && !sessionInactive && !isFullScreen
     }
 
+    private func stopCodex() {
+        codex.stop()
+        codexWatching = false
+        context.clearCodexCompletions(Set(IslandContent.CodexSource.allCases))
+    }
+
     private func refreshCodex() {
-        let watch = codexEnabled && enabled && !stopped && !sleeping && !screenSleeping && !sessionInactive
+        let configured = studio ? studioReminders : codexEnabled && enabled
+        let watch = configured && !stopped && !sleeping && !screenSleeping && !sessionInactive
         if !watch {
-            if codexWatching { codex.stop(); codexWatching = false }
-            codexStatus = codexEnabled ? "显示小伙伴后，将自动接收完成提醒。" : "未开启完成提醒"
+            if codexWatching { stopCodex() }
+            codexStatus = configured ? "完成提醒已暂停" : codexEnabled && !studio ? "显示小伙伴后，将自动接收完成提醒。" : "未开启完成提醒"
         } else if !codexWatching {
             codexWatching = true; codex.start(root: URL(fileURLWithPath: codexDirectory, isDirectory: true))
         }
@@ -289,7 +351,7 @@ final class CompanionController: NSObject, ObservableObject {
         picker.message = "选择 Codex 数据目录（通常是主目录中的 .codex，里面应有 sessions 文件夹）。"
         picker.directoryURL = URL(fileURLWithPath: codexDirectory)
         if picker.runModal() == .OK, let url = picker.url {
-            codex.stop(); codexWatching = false; codexDirectory = url.path
+            stopCodex(); codexDirectory = url.path
         }
         context.showSettings()
     }
@@ -309,7 +371,17 @@ final class CompanionController: NSObject, ObservableObject {
         guard var data = try? JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]) else { return }
         data.append(10)
         if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-        if let file = try? FileHandle(forWritingTo: url) { try? file.seekToEnd(); try? file.write(contentsOf: data); try? file.close() }
+        if let file = try? FileHandle(forWritingTo: url) { _ = try? file.seekToEnd(); try? file.write(contentsOf: data); try? file.close() }
     }
 #endif
+}
+
+private extension CodexHost {
+    var activitySource: IslandContent.CodexSource {
+        switch self {
+        case .desktop: return .desktop
+        case .vscode: return .editor
+        case .terminal: return .terminal
+        }
+    }
 }

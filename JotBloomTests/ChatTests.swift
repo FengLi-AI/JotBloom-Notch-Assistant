@@ -93,6 +93,295 @@ final class ChatTests: XCTestCase {
         let other = try ChatContext.request(configuration: ModelConfiguration(baseURL: "https://example.com/v1", model: "deepseek-v4-flash"), key: "fixture", messages: messages)
         let otherJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: other.httpBody!) as? [String: Any]); XCTAssertNil(otherJSON["thinking"])
     }
+    func testChatCreatesWeeklyReminderThenSkipsAndCancelsOriginalWithoutNewTask() async throws {
+        let coordinator = AssistantCoordinator(store: store)
+        let keys = ChatCredentialsFixture(key: "fixture")
+        let chatTransport = ChatTransportFixture(mode: .success)
+        let chat = ChatViewModel(store: store, credentials: keys, configuration: {
+            .init(baseURL: "https://example.invalid/v1", model: "fixture")
+        }, transport: chatTransport)
+        coordinator.modelConfigured = { true }
+        var understandingCalls = 0
+        coordinator.understand = { _ in
+            understandingCalls += 1
+            return .init(title: "周报提醒", summary: "提醒写周报", deliverable: "提醒", requester: "用户", questions: [], assumptions: [], keywords: [], doneCriteria: "", approach: [], needsWork: false, needsCodex: false, needsNetwork: false, recurrence: .init(frequency: .weekly, weekdays: [5], time: "17:00"))
+        }
+        coordinator.routeIntent = { text, _, allow in
+            if text.contains("免了") {
+                return IntentResultValidator.parse(#"{"intent":"reminder","confidence":"high","action":"skip","reference":"named","subject":"周报"}"#, input: text, allowNote: allow)
+            }
+            return .task
+        }
+        chat.onRoute = { try await coordinator.routeChat($0, history: $1, allowNote: $2) }
+        await coordinator.start()
+        await chat.start()
+        func send(_ text: String) async throws {
+            chat.draft = text; chat.send()
+            try await wait { !chat.busy }
+        }
+        try await send("每周五下午5点提醒我写周报")
+        try await wait { coordinator.tasks.first?.status == .scheduled }
+        let original = try XCTUnwrap(coordinator.tasks.first)
+        let first = try XCTUnwrap(original.plan?.reminders.first)
+        try await send("这礼拜的周报提醒就免了，下礼拜照旧。")
+        let next = try XCTUnwrap(coordinator.tasks.first?.plan?.reminders.first)
+        XCTAssertGreaterThan(next, first)
+        XCTAssertEqual(coordinator.tasks.first?.status, .scheduled)
+        await keys.remove(.main)
+        try await send("取消这个提醒。")
+        try await send("把刚才的提醒关掉吧")
+        let tasks = try await store.assistantTasks()
+        XCTAssertEqual(tasks.map(\.id), [original.id])
+        XCTAssertEqual(tasks.first?.status, .cancelled)
+        XCTAssertEqual(understandingCalls, 1)
+        XCTAssertTrue(chat.turns.suffix(2).allSatisfy { $0.errorCode == "localReminder" && $0.status == .complete })
+        let context = try await store.chatContext()
+        XCTAssertFalse(context.contains { $0.errorCode == "localReminder" })
+        let calls = await chatTransport.calls
+        XCTAssertEqual(calls, 0)
+        await coordinator.pauseAndDrain()
+        store.close(); store = try JotBloomStore(dataDirectoryURL: directory)
+        let future = try await store.deliverAssistantReminders(now: next + 86_400_000, missed: true)
+        XCTAssertTrue(future.isEmpty)
+        let outstanding = try await store.assistantReminders()
+        XCTAssertTrue(outstanding.isEmpty)
+        let probe = try store.performSync { db in
+            let row = try db.prepare("SELECT state,next_fire_at_ms FROM assistant_recurrences WHERE task_id=?", operation: "verify_original_series_stopped")
+            try row.bind(original.id, at: 1)
+            return try row.stepRow() && row.text(at: 0) == "stopped" && row.isNull(at: 1)
+        }
+        XCTAssertTrue(probe)
+    }
+
+    func testChatEditsSeriesThenOnlyNextOccurrenceAndRetriesFailedInference() async throws {
+        let coordinator = AssistantCoordinator(store: store)
+        let chat = ChatViewModel(store: store, credentials: ChatCredentialsFixture(key: "fixture"),
+                                 configuration: { .init(baseURL: "https://example.invalid/v1", model: "fixture") },
+                                 transport: ChatTransportFixture(mode: .success))
+        coordinator.modelConfigured = { true }
+        coordinator.understand = { _ in
+            .init(title: "周报", summary: "提醒", deliverable: "提醒", requester: "用户", questions: [], assumptions: [], keywords: [],
+                  doneCriteria: "", approach: [], needsWork: false, needsCodex: false, needsNetwork: false,
+                  recurrence: .init(frequency: .weekly, weekdays: [5], time: "17:00", count: 8))
+        }
+        coordinator.routeIntent = { text, _, allow in
+            if text == "每周五提醒我写周报" { return .task }
+            return IntentResultValidator.parse(#"{"intent":"reminder","confidence":"high","action":"reschedule","reference":"previous"}"#, input: text, allowNote: allow)
+        }
+        var calls = 0
+        coordinator.interpretReminderEdit = { context in
+            calls += 1
+            if calls == 1 { throw SettingsError.timeout }
+            let output = calls == 2 ? #"{"scope":"series","weekdays":[4]}"# : #"{"scope":"once","time":"15:00"}"#
+            return try ReminderEditService.parse(output, context: context)
+        }
+        chat.onRoute = { try await coordinator.routeChat($0, history: $1, allowNote: $2) }
+        await coordinator.start()
+        await chat.start()
+        func send(_ text: String) async throws {
+            chat.draft = text
+            chat.send()
+            try await wait { !chat.busy }
+        }
+        try await send("每周五提醒我写周报")
+        try await wait { coordinator.tasks.first?.status == .scheduled }
+        let id = try XCTUnwrap(coordinator.tasks.first?.id)
+        try await send("以后周报都挪到周四，时间照旧")
+        XCTAssertEqual(chat.turns.last?.errorCode, "routingFailed")
+        XCTAssertEqual(coordinator.tasks.first?.brief?.recurrence?.weekdays, [5])
+        chat.retry()
+        try await wait { !chat.busy }
+        XCTAssertEqual(chat.turns.count, 2)
+        XCTAssertEqual(chat.turns.last?.errorCode, "localReminder")
+        XCTAssertTrue(chat.turns.last?.answer.contains("每周四 17:00") == true)
+        let revised = try await store.assistantReminders()
+        XCTAssertEqual(revised.map(\.taskID), [id])
+        let regular = try XCTUnwrap(revised.first?.fireAt)
+        let zone = try XCTUnwrap(coordinator.tasks.first?.plan?.recurrenceZone.flatMap(TimeZone.init(identifier:)))
+        let rule = try XCTUnwrap(coordinator.tasks.first?.brief?.recurrence)
+        XCTAssertEqual(rule.weekdays, [4])
+        XCTAssertEqual(rule.count, 8)
+        try await send("只把下一次提前到下午三点")
+        let exceptions = try await store.assistantReminders()
+        let exception = try XCTUnwrap(exceptions.first)
+        XCTAssertEqual(exception.fireAt, regular - 7_200_000)
+        XCTAssertEqual(coordinator.tasks.map(\.id), [id])
+        XCTAssertEqual(coordinator.tasks.first?.brief?.recurrence, rule)
+        XCTAssertTrue(chat.turns.last?.answer.contains("15:00") == true)
+        let delivered = try await store.deliverAssistantReminders(now: exception.fireAt, missed: false)
+        XCTAssertEqual(delivered.map(\.fireAt), [exception.fireAt])
+        let after = try await store.assistantReminders()
+        XCTAssertEqual(after.filter { $0.state == "pending" }.map(\.fireAt), rule.next(after: regular, zone: zone).map { [$0] })
+        await coordinator.pauseAndDrain()
+    }
+
+    func testAmbiguousEditWaitsForChoiceAndRejectsConcurrentChange() async throws {
+        let coordinator = AssistantCoordinator(store: store)
+        await coordinator.start()
+        coordinator.modelConfigured = { true }
+        coordinator.understand = { input in
+            .init(title: input.text, summary: input.text, deliverable: "提醒", requester: "用户", remindAt: "2099-01-05T17:00",
+                  questions: [], assumptions: [], keywords: [], doneCriteria: "", approach: [], needsWork: false, needsCodex: false, needsNetwork: false)
+        }
+        let first = try await coordinator.receive(input: "项目周报", source: .notchText)
+        let second = try await coordinator.receive(input: "团队周报", source: .notchText)
+        try await wait { coordinator.tasks.filter { $0.status == .scheduled }.count == 2 }
+        coordinator.routeIntent = { _, _, _ in .reminder(.init(action: .reschedule, target: .named("周报"))) }
+        var calls = 0
+        coordinator.interpretReminderEdit = { context in
+            calls += 1
+            return try ReminderEditService.parse(#"{"scope":"once","time":"16:00"}"#, context: context)
+        }
+        let turn = try await store.submitChat("把周报提前一小时", token: UUID().uuidString, source: .aiChat)
+        guard case .handled(let chooser, _) = try await coordinator.routeChat(turn, history: [], allowNote: true) else { return XCTFail() }
+        XCTAssertEqual(chooser.errorCode, "chooseEditReminder")
+        XCTAssertEqual(calls, 0)
+        let target = try XCTUnwrap(coordinator.tasks.first { $0.id == second.id })
+        let original = try XCTUnwrap(target.plan?.reminders.first)
+        let command = ReminderCommand(action: .reschedule, target: .named("团队周报"))
+        let snapshot = try await store.reminderEditContext(turn: chooser, command: command, selection: target)
+        let context = try XCTUnwrap(snapshot)
+        if case .clarify = try ReminderEditService.parse(#"{"scope":"once","date":"2099-02-31"}"#, context: context) {} else { XCTFail("invalid date") }
+        if case .clarify = try ReminderEditService.parse(#"{"scope":"series","time":"15:00"}"#, context: context) {} else { XCTFail("one-off cannot change series") }
+        if case .clarify = try ReminderEditService.parse(#"{"scope":"once","time":"14:00","count":5}"#, context: context) {} else { XCTFail("unsupported field cannot be silently dropped") }
+        let receipt = try await coordinator.chooseChatReminder(turn: chooser, task: target)
+        XCTAssertTrue(receipt.answer.contains("16:00"))
+        XCTAssertEqual(calls, 1)
+        let racingTurn = try await store.submitChat("把团队周报挪到中午", token: UUID().uuidString, source: .aiChat)
+        let stale = ReminderEditContext(taskID: context.taskID, revision: context.revision, input: racingTurn.user, requestedAt: racingTurn.timestamp,
+                                        next: context.next, rule: context.rule, zone: context.zone)
+        do {
+            _ = try await store.commitAssistantRoute(turn: racingTurn, intent: .reminder(command), edit: .init(context: stale, change: .once(original - 18_000_000)))
+            XCTFail("stale update")
+        } catch { XCTAssertEqual(error as? AssistantError, .stale) }
+        let alarms = try await store.assistantReminders()
+        XCTAssertEqual(alarms.filter { $0.taskID == second.id }.map(\.fireAt), [original - 3_600_000])
+        XCTAssertEqual(alarms.filter { $0.taskID == first.id }.map(\.fireAt), [original])
+        await coordinator.pauseAndDrain()
+    }
+
+    func testRepeatingCancelAfterLegacyMisroutedPlanCancelsOriginalOneOff() async throws {
+        let coordinator = AssistantCoordinator(store: store)
+        await coordinator.start()
+        coordinator.modelConfigured = { true }
+        coordinator.routeIntent = { _,_,_ in .task }
+        coordinator.understand = { input in
+            .init(title: "每周五写周报提醒", summary: input.text, deliverable: "提醒", requester: "用户", remindAt: "2099-11-27T17:00", questions: [], assumptions: [], keywords: [], doneCriteria: "", approach: [], needsWork: false, needsCodex: false, needsNetwork: false)
+        }
+        let first = try await store.submitChat("每周五下午5点提醒我写周报", token: UUID().uuidString, source: .aiChat)
+        _ = try await coordinator.routeChat(first, history: [], allowNote: true)
+        try await wait { coordinator.tasks.first?.status == .scheduled }
+        let old = try await store.submitChat("取消这个提醒。", token: UUID().uuidString, source: .aiChat)
+        _ = try await store.commitAssistantRoute(turn: old, intent: .task)
+        let retry = try await store.submitChat("取消这个提醒。", token: UUID().uuidString, source: .aiChat)
+        guard case .handled(let receipt, _) = try await coordinator.routeChat(retry, history: [], allowNote: true) else { return XCTFail("missing receipt") }
+        XCTAssertTrue(receipt.answer.contains("已取消"))
+        XCTAssertEqual(coordinator.tasks.count, 2)
+        XCTAssertEqual(coordinator.tasks.first { $0.id == first.token }?.status, .cancelled)
+        XCTAssertEqual(coordinator.tasks.first { $0.id == old.token }?.status, .received)
+        let pending = try await coordinator.pendingReminders()
+        XCTAssertTrue(pending.isEmpty)
+        await coordinator.pauseAndDrain()
+    }
+
+    func testNamedAmbiguityExplicitChoiceAndNoCrossSessionPronoun() async throws {
+        let coordinator = AssistantCoordinator(store: store)
+        await coordinator.start()
+        coordinator.modelConfigured = { true }
+        coordinator.understand = { input in
+            .init(title: input.text, summary: input.text, deliverable: "提醒", requester: "用户", remindAt: "2099-01-05T17:00", questions: [], assumptions: [], keywords: [], doneCriteria: "", approach: [], needsWork: false, needsCodex: false, needsNetwork: false)
+        }
+        let first = try await coordinator.receive(input: "项目周报", source: .notchText)
+        let second = try await coordinator.receive(input: "团队周报", source: .notchText)
+        try await wait { coordinator.tasks.filter { $0.status == .scheduled }.count == 2 }
+        coordinator.routeIntent = { input, _, allow in
+            IntentResultValidator.parse(#"{"intent":"reminder","confidence":"high","action":"cancel","reference":"named","subject":"周报"}"#, input: input, allowNote: allow)
+        }
+        func turn(_ input: String) async throws -> ChatTurn {
+            let row = try await store.submitChat(input, token: UUID().uuidString, source: .aiChat)
+            guard case .handled(let receipt, _) = try await coordinator.routeChat(row, history: [], allowNote: true) else { throw ChatError.stale }
+            return receipt
+        }
+        let generic = try await turn("取消这个提醒。")
+        XCTAssertEqual(generic.errorCode, "chooseCancelReminder")
+        let unclear = try await turn("把周报提醒撤了吧")
+        XCTAssertEqual(unclear.errorCode, "chooseCancelReminder")
+        XCTAssertEqual(coordinator.tasks.filter { $0.status == .scheduled }.count, 2)
+        let chosen = try XCTUnwrap(coordinator.tasks.first { $0.id == first.id })
+        let done = try await coordinator.chooseChatReminder(turn: unclear, task: chosen)
+        XCTAssertEqual(done.errorCode, "localReminder")
+        XCTAssertEqual(coordinator.tasks.first { $0.id == second.id }?.status, .scheduled)
+        XCTAssertEqual(coordinator.tasks.first { $0.id == first.id }?.status, .cancelled)
+        do { _ = try await coordinator.chooseChatReminder(turn: unclear, task: chosen); XCTFail("already resolved") } catch {}
+        let repeatCommand = try await turn("取消这个提醒。")
+        XCTAssertTrue(repeatCommand.answer.contains("已结束"))
+        let alerts = try await store.assistantReminders()
+        XCTAssertEqual(alerts.map(\.taskID), [second.id])
+        XCTAssertNil(ReminderCommand.direct("不要取消这个提醒。"))
+        XCTAssertNil(ReminderCommand.direct("提醒我明天取消这个提醒。"))
+        let importResult = IntentResultValidator.parse(#"{"intent":"reminder","confidence":"high","action":"cancel","reference":"previous"}"#, input: "取消这个提醒。", allowNote: false)
+        XCTAssertEqual(importResult, .chat)
+        for discussion in ["不要取消这个提醒。", "如何取消这条提醒？", "解释一下“取消这个提醒”。"] {
+            XCTAssertEqual(IntentResultValidator.parse(#"{"intent":"reminder","confidence":"high","action":"cancel","reference":"previous"}"#, input: discussion, allowNote: true), .chat)
+        }
+        await coordinator.pauseAndDrain()
+    }
+
+    func testLocalMemoryNeedsNoKeyAndStrictChatCannotReplayPreviousMemory() async throws {
+        let coordinator = AssistantCoordinator(store: store)
+        await coordinator.start()
+        let credentials = ChatCredentialsFixture(key: nil)
+        let transport = ChatTransportFixture(mode: .success)
+        let model = ChatViewModel(store: store,credentials: credentials,configuration: {
+            ModelConfiguration(baseURL: "https://example.invalid/v1",model: "fixture")
+        },transport: transport)
+        model.onRoute = { try await coordinator.routeChat($0,history: $1,allowNote: $2) }
+        var strict = false
+        model.chatMemoryStrictMode = { strict }
+        await model.start()
+        model.draft = "记住我喜欢 CANARY_MEMORY 简短的回答"; model.send(); try await wait { !model.busy }
+        let reads = await credentials.reads, calls = await transport.calls
+        XCTAssertEqual(reads,0); XCTAssertEqual(calls,0)
+        XCTAssertEqual(coordinator.memory.rows.count,1)
+        await credentials.write("fixture",slot: .main)
+        for text in ["聊点什么","继续聊","严格模式新话题"] {
+            strict = text == "严格模式新话题"
+            model.draft = text; model.send(); try await wait { !model.busy }
+        }
+        let bodies = await transport.bodies
+        XCTAssertEqual(bodies.count,3)
+        guard bodies.count == 3 else { return }
+        XCTAssertTrue(bodies[0].contains("CANARY_MEMORY"))
+        XCTAssertTrue(bodies[1].contains("第一段第二段"))
+        XCTAssertFalse(bodies[2].contains("CANARY_MEMORY"))
+        XCTAssertFalse(bodies[2].contains("第一段第二段"))
+        await coordinator.pauseAndDrain()
+    }
+    func testQuoteKeepsBothDraftsAndNeverSendsAnything() async throws {
+        try store.persistDraftSynchronously(kind: .inspiration, content: "保留整篇速记", updatedAtUTCms: 1)
+        let credentials = ChatCredentialsFixture(key: nil)
+        let transport = ChatTransportFixture(mode: .success)
+        let model = ChatViewModel(store: store, credentials: credentials,
+            configuration: { ModelConfiguration(baseURL: "https://example.com/v1", model: "fixture") }, transport: transport)
+        XCTAssertFalse(model.stageQuote("尚未准备就绪"))
+        await model.start()
+        model.draft = "我还想问\n"
+        XCTAssertFalse(model.stageQuote("  \n "))
+        XCTAssertEqual(model.draft, "我还想问\n")
+        XCTAssertTrue(model.stageQuote("风🌲\r\n海浪"))
+        XCTAssertTrue(model.stageQuote("风🌲\n海浪"))
+        let expected = "我还想问\n“风🌲\n海浪”\n"
+        XCTAssertEqual(model.draft, expected)
+        try model.flushDraft()
+        let restored = try await store.loadDraft(kind: .aiChat)
+        XCTAssertEqual(restored?.content, expected)
+        XCTAssertEqual(try store.loadDraftSynchronously(kind: .inspiration)?.content, "保留整篇速记")
+        let reads = await credentials.reads, requests = await transport.calls
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(requests, 0)
+        XCTAssertTrue(model.turns.isEmpty)
+    }
+
     func testNoKeyBrowseDoesNotReadAndFailedSendRetainsDraft() async throws {
         let credentials = ChatCredentialsFixture(key: nil)
         let transport = ChatTransportFixture(mode: .success)
@@ -108,7 +397,9 @@ final class ChatTests: XCTestCase {
         let model = ChatViewModel(store: store, credentials: ChatCredentialsFixture(key: "fixture"), configuration: { ModelConfiguration(baseURL: "https://example.com/v1", model: "fixture") }, transport: transport)
         await model.start(); model.draft = "已发送"; model.send()
         try await wait { model.turns.last?.answer == "第一段" }
-        XCTAssertTrue(model.busy); model.draft = "下一条草稿"
+        XCTAssertTrue(model.busy)
+        XCTAssertFalse(model.stageQuote("另一段文字"))
+        model.draft = "下一条草稿"
         try await wait { !model.busy }
         XCTAssertEqual(model.turns.last?.answer, "第一段第二段"); XCTAssertEqual(model.turns.last?.status, .complete)
         XCTAssertEqual(model.draft, "下一条草稿"); try model.flushDraft()
@@ -361,9 +652,11 @@ private actor ChatTransportFixture: ChatStreamingTransport {
     enum Mode { case success, slowSuccess, failFirst, partialFailure, unauthorized }
     let mode: Mode
     var calls = 0
+    var bodies: [String] = []
     init(mode: Mode) { self.mode = mode }
     func stream(_ request: URLRequest, onText: @escaping @Sendable (String) async throws -> Void) async throws -> ChatStatus {
         calls += 1
+        bodies.append(String(decoding: request.httpBody ?? Data(),as: UTF8.self))
         if mode == .failFirst && calls == 1 { throw URLError(.networkConnectionLost) }
         if mode == .unauthorized { throw SettingsError.http(401) }
         try await onText("第一段")

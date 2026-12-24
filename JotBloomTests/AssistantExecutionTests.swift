@@ -9,13 +9,13 @@ final class AssistantExecutionTests: XCTestCase {
     var store: JotBloomStore!
     override func setUp() async throws { root = try TestTemporaryDirectory.make(); store = try JotBloomStore(dataDirectoryURL: root) }
     override func tearDown() async throws { store.close(); TestTemporaryDirectory.remove(root) }
-    func prepared(autoFind: Bool = true, materials: [AssistantAttachment] = [], input: String = "RAW_CHAT_NOT_FOR_EXECUTION", allowCodex: Bool = false) async throws -> AssistantTask {
+    func prepared(autoFind: Bool = true, materials: [AssistantAttachment] = [], input: String = "RAW_CHAT_NOT_FOR_EXECUTION", allowCodex: Bool = false, allowNetwork: Bool = false) async throws -> AssistantTask {
         let id = UUID().uuidString
         _ = try await store.createAssistantTask(id: id, input: input, source: .notchText, attachments: [])
         try await store.beginAssistantUnderstanding(id: id, answer: nil, adjustment: nil)
         let brief = TaskBrief(title: "整理资料", summary: "整理已允许的资料形成文件", deliverable: "Markdown 文件", requester: "用户", deadline: nil, remindAt: nil, questions: [], assumptions: [], keywords: ["封面"], doneCriteria: "根据资料写出一页选题", approach: ["整理资料", "写出结果"], needsWork: true, needsCodex: false, needsNetwork: false)
         var plan = AssistantPlan(brief: brief, dueAt: nil, reminders: [], materials: materials.map { .init($0, selected: true) }, outputDirectory: root.appendingPathComponent("result-" + id).path)
-        plan.autoFind = autoFind; plan.allowCodex = allowCodex
+        plan.autoFind = autoFind; plan.allowCodex = allowCodex; plan.allowNetwork = allowNetwork
         try await store.saveAssistantUnderstanding(id: id, brief: brief, plan: plan, directReminder: false)
         // Explicit test-user Start chooses a temporary output path.
         try await store.confirmAssistantPlan(id: id, plan: plan, now: 1)
@@ -195,6 +195,35 @@ final class AssistantExecutionTests: XCTestCase {
         let script = ExecutionFixture([same, same, same, write()]); await TaskRuntime(store: store, model: { try await script.next($0) }).run(id: task.id)
         let steps = try await store.executionSteps(id: task.id), q = try await store.executionQuestion(id: task.id), count = await script.contexts.count
         XCTAssertEqual(steps.count, 2); XCTAssertEqual(q?.kind, "stuck"); XCTAssertEqual(count, 3)
+    }
+    func testNetworkEnabledLocalSearchAndUserProvidedSourceHaveDistinctReceipts() async throws {
+        let task = try await prepared(input: "写产品竞品方案", allowNetwork: true)
+        let transport = WebFixture([.init(status: 200, data: Data("<p>来源页面的独特描述</p>".utf8))])
+        let reader = AssistantWebReader(transport: transport, resolve: { _ in ["93.184.216.34"] })
+        let first = ExecutionFixture([
+            #"{"tool":"search_materials","progress":"已检索公开网络","args":{"keywords":["目标产品"]}}"#,
+            json(.askUser, ["question": .string("请提供产品官网链接。")])
+        ])
+        await TaskRuntime(store: store, model: { try await first.next($0) }, web: reader).run(id: task.id)
+        let localEvents = try await store.assistantEvents(taskID: task.id).map(\.text)
+        XCTAssertTrue(localEvents.contains("已检索本地灵感和提示词。"))
+        XCTAssertFalse(localEvents.contains("已检索公开网络"))
+        let callsBeforeAnswer = await transport.urls
+        XCTAssertTrue(callsBeforeAnswer.isEmpty)
+        let context = await first.contexts.last
+        XCTAssertTrue(context?.contains("当前没有可读取的网址") == true)
+        let pending = try await store.executionQuestion(id: task.id)
+        let question = try XCTUnwrap(pending)
+        let url = "https://example.com/product"
+        try await store.answerExecutionQuestion(id: task.id, questionID: question.id, allow: true, selected: [], answer: url)
+        let next = ExecutionFixture([json(.readURL, ["url": .string(url)]), write(), finish()])
+        await TaskRuntime(store: store, model: { try await next.next($0) }, web: reader).run(id: task.id)
+        let calls = await transport.urls.map(\.absoluteString)
+        XCTAssertEqual(calls, [url])
+        let contexts = await next.contexts
+        XCTAssertTrue(contexts.contains { $0.contains("来源页面的独特描述") })
+        let events = try await store.assistantEvents(taskID: task.id).map(\.text)
+        XCTAssertTrue(events.contains("已读取你提供的网页。"))
     }
     func testUnknownAppendIsCheckedBeforeResumingAndNotDuplicated() async throws {
         let task = try await prepared(); try await store.transitionAssistantTask(id: task.id, event: .executionStarted, text: "test")

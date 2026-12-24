@@ -31,7 +31,7 @@ struct ChatScrollMemory: NSViewRepresentable {
                     guard let self, self.restored, let scroll, let model = self.model else { return }
                     model.scrollOffset = scroll.contentView.bounds.minY
                     let type = NSApp.currentEvent?.type
-                    if type == .scrollWheel || type == .keyDown {
+                    if type == .scrollWheel || type == .keyDown || type == .leftMouseDragged {
                         let end = scroll.documentView?.bounds.maxY ?? 0
                         self.onUserScroll?(end - scroll.contentView.bounds.maxY < 45)
                     }

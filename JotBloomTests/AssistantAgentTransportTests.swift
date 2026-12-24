@@ -80,9 +80,16 @@ extension AssistantExecutionTests {
         var session = AgentSession(); session.threadID = "backup-thread"
         try await store.saveAgentSession(id: task.id, session: session)
         let counts = try store.migrationRecordCounts()
-        XCTAssertEqual(Array(counts.suffix(3)), [1, 1, 1])
+        XCTAssertEqual(Array(counts.dropLast(DatabaseMigrator.versionThirteenTables.count).suffix(3)), [1, 1, 1])
         try store.performSync { db in
-            try db.execute("DROP TABLE assistant_agent_sessions; DROP TABLE assistant_owned_threads; ALTER TABLE assistant_reminders DROP COLUMN origin; PRAGMA user_version=10", operation: "fixture_v10")
+            for table in DatabaseMigrator.versionThirteenTables {
+                try db.execute("DROP TABLE \(table)", operation: "fixture_remove_v13")
+            }
+            try db.execute("""
+                ALTER TABLE chat_messages DROP COLUMN memory_context;
+                DROP TABLE assistant_agent_sessions; DROP TABLE assistant_owned_threads;
+                ALTER TABLE assistant_reminders DROP COLUMN origin; PRAGMA user_version=10;
+                """, operation: "fixture_v10")
             try DatabaseMigrator.bootstrap(db)
         }
         let restored = try await store.executionState(id: task.id)

@@ -5,10 +5,13 @@ import SwiftUI
 struct ClipboardHistoryView: View {
     @ObservedObject var viewModel: ClipboardHistoryViewModel
     var promptModel: PromptLibraryViewModel? = nil
+    var settings: SettingsViewModel? = nil
+    var openSettings: () -> Void = {}
 
     @Environment(\.bloomLibraryResize) private var resize
     @Environment(\.bloomExpanded) private var expanded
     @Environment(\.bloomReduceMotion) private var reduceMotion
+    @Environment(\.isStudio) private var studio
     @State private var listFocused = false
     @State private var saving = false
     @State private var openMonths: Set<Date> = []
@@ -17,11 +20,22 @@ struct ClipboardHistoryView: View {
         VStack(spacing: BloomListLayout.spacing) {
             BloomAdaptiveLibrary(kind: .clipboard, expanded: expanded, sidebar: { dateSidebar }, filters: { dateFilters }) { layout in
                 Group {
-                    if !viewModel.isReady {
+                    if studio, !viewModel.isReady {
+                        StudioReading(label: "正在读取剪贴板")
+                    } else if !viewModel.isReady {
                         ProgressView().controlSize(.small).accessibilityLabel("正在读取剪贴板历史")
                     } else if viewModel.visibleItems.isEmpty {
-                        Text(viewModel.items.isEmpty ? "暂无内容" : "这个日期没有记录")
-                            .font(BloomTypography.font(13)).foregroundStyle(BloomTheme.muted)
+                        if studio, let settings {
+                            if viewModel.items.isEmpty {
+                                StudioClipboardEmpty(settings: settings)
+                            } else {
+                                StudioEmpty(symbol: "calendar", title: "这段时间没有记录", detail: "换一个日期，或查看全部记录。",
+                                            button: "查看全部") { viewModel.filterDate(.all) }
+                            }
+                        } else {
+                            Text(viewModel.items.isEmpty ? "暂无内容" : "这个日期没有记录")
+                                .font(BloomTypography.font(13)).foregroundStyle(BloomTheme.muted)
+                        }
                     } else {
                         historyList(layout: layout)
                     }
@@ -41,7 +55,7 @@ struct ClipboardHistoryView: View {
             }
         }
         .padding(.horizontal, BloomListLayout.horizontalInset)
-        .padding(.vertical, BloomListLayout.verticalInset)
+        .padding(.vertical, studio ? 2 : BloomListLayout.verticalInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(BloomListFocusTarget(request: viewModel.focusRequest, isFocused: $listFocused))
         .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
@@ -79,29 +93,56 @@ struct ClipboardHistoryView: View {
         }
     }
 
-    private var dateFilters: some View {
+    @ViewBuilder private var dateFilters: some View {
+        if studio {
+            HStack(spacing: 2) {
+                if let settings, !viewModel.items.isEmpty {
+                    StudioClipboardStatus(settings: settings, openSettings: openSettings)
+                }
+                Menu {
+                    Button("全部时间") { viewModel.filterDate(.all) }
+                    Button("今天") { viewModel.filterDate(.today) }
+                    Button("昨天") { viewModel.filterDate(.yesterday) }
+                    Divider()
+                    calendarOptions
+                    Divider()
+                    Button("清空剪贴板历史…", role: .destructive) { viewModel.confirmingClear = true }
+                        .disabled(viewModel.items.isEmpty || viewModel.isClearing)
+                } label: {
+                    StudioFilterLabel(title: filterTitle, active: viewModel.dateFilter != .all, symbol: "calendar")
+                }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(StudioPress(radius: 15))
+                    .help("按日期筛选或清空剪贴板历史")
+            }
+        } else { classicDates }
+    }
+
+    private var classicDates: some View {
         HStack(spacing: 4) {
             BloomLibraryFilter(title: "全部", active: viewModel.dateFilter == .all) { viewModel.filterDate(.all) }
             BloomLibraryFilter(title: "今天", active: viewModel.dateFilter == .today) { viewModel.filterDate(.today) }
             BloomLibraryFilter(title: "昨天", active: viewModel.dateFilter == .yesterday) { viewModel.filterDate(.yesterday) }
             Menu {
-                ForEach(months, id: \.self) { month in
-                    Menu(dateText(month, format: "yyyy年M月")) {
-                        Button("整月") { viewModel.filterDate(.month(month)) }
-                        ForEach(days(in: month), id: \.self) { day in
-                            Button(dateText(day, format: "M月d日")) { viewModel.filterDate(.day(day)) }
-                        }
-                    }
-                }
+                calendarOptions
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "calendar")
                     Text(isHistoricalFilter ? filterTitle : "按日期")
-                }.font(BloomTypography.font(11)).foregroundStyle(isHistoricalFilter ? BloomTheme.blue : BloomTheme.muted)
+                }.font(BloomTypography.font(11)).foregroundStyle(isHistoricalFilter ? (studio ? StudioPalette.signal : BloomTheme.blue) : BloomTheme.muted)
                     .padding(.horizontal, 8).frame(height: 24)
             }.menuStyle(.borderlessButton).fixedSize().disabled(months.isEmpty)
                 .accessibilityLabel("按月份和日期筛选")
             Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder private var calendarOptions: some View {
+        ForEach(months, id: \.self) { month in
+            Menu(dateText(month, format: "yyyy年M月")) {
+                Button("整月") { viewModel.filterDate(.month(month)) }
+                ForEach(days(in: month), id: \.self) { day in
+                    Button(dateText(day, format: "M月d日")) { viewModel.filterDate(.day(day)) }
+                }
+            }
         }
     }
 
@@ -173,7 +214,7 @@ struct ClipboardHistoryView: View {
 
     private func historyList(layout: LibraryLayoutMetrics) -> some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            StudioScroll {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: layout.gap), count: layout.columns), spacing: layout.gap) {
                     ForEach(viewModel.visibleItems) { item in
                         ClipboardHistoryRow(
@@ -197,12 +238,13 @@ struct ClipboardHistoryView: View {
                                 viewModel.delete(itemID: item.id)
                             },
                             onCopyWithoutCollapse: { viewModel.select(item.id); viewModel.copy(itemID: item.id, collapseAfterCopy: false) },
+                            imageForDrag: { try await viewModel.imageForDrag(item) },
                             onSavePrompt: { promptModel?.saveClipboard(item.id, to: .prompt) },
                             onSaveInspiration: { promptModel?.saveClipboard(item.id, to: .inspiration) },
                             isSaving: saving,
                             cardHeight: layout.cardHeight,
-                            compact: !layout.showsSidebar,
-                            detailProgress: layout.sidebarReveal
+                            compact: !studio && !layout.showsSidebar,
+                            detailProgress: studio ? 1 : layout.sidebarReveal
                         )
                         .id(item.id)
                     }
@@ -238,9 +280,45 @@ struct ClipboardHistoryView: View {
                 }
                 .buttonStyle(.plain)
                 .font(BloomTypography.font(11, role: .label))
-                .foregroundColor(BloomTheme.blue)
+                .foregroundColor((studio ? StudioPalette.signal : BloomTheme.blue))
             }
         }
         .help(feedback.message)
+    }
+}
+
+private struct StudioClipboardEmpty: View {
+    @ObservedObject var settings: SettingsViewModel
+
+    var body: some View {
+        if settings.value.monitoringEnabled {
+            StudioEmpty(symbol: "doc.on.clipboard", title: "等待下一次复制",
+                        detail: "新复制的文字、链接和图片会出现在这里。")
+        } else {
+            StudioEmpty(symbol: "pause.circle", title: "剪贴板记录未开启",
+                        detail: "开启后只记录新复制的内容，保存在这台 Mac 上。", button: "开启记录") {
+                settings.setMonitoring(true)
+            }.disabled(settings.busy)
+        }
+    }
+}
+
+private struct StudioClipboardStatus: View {
+    @ObservedObject var settings: SettingsViewModel
+    let openSettings: () -> Void
+    var body: some View {
+        let enabled = settings.value.monitoringEnabled
+        Menu {
+            Button(enabled ? "暂停记录" : "开启剪贴板记录") { settings.setMonitoring(!enabled) }
+            Button("剪贴板设置…", action: openSettings)
+        } label: {
+            HStack(spacing: 6) {
+                Circle().fill(enabled ? StudioPalette.signal : StudioPalette.tertiary)
+                    .frame(width: 5.5, height: 5.5)
+                Text(enabled ? "记录中" : "已暂停").font(.system(size: 12))
+            }.padding(.horizontal, 7).frame(height: 26)
+        }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(StudioPress(radius: 13))
+            .foregroundStyle(StudioPalette.secondary).fixedSize()
+            .disabled(settings.busy).help("管理剪贴板记录")
     }
 }

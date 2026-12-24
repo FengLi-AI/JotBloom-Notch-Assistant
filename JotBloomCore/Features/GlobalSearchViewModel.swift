@@ -57,6 +57,7 @@ public final class GlobalSearchViewModel: ObservableObject {
     @Published public private(set) var lastSearchDurationMilliseconds: Double?
 
     public var onPasteboardWritten: ((Int) -> Void)?
+    public var keepOpenAfterCopy: () -> Bool = { false }
     public var onRequestCollapse: (() -> Void)?
     public var onOpenInspiration: ((Int64) -> Void)?
     public var onOpenPrompt: ((Int64) -> Void)?
@@ -373,7 +374,7 @@ public final class GlobalSearchViewModel: ObservableObject {
                 let changeCount = try pasteboardWriter.writeText(text)
                 guard revision == actionRevision else { return }
                 onPasteboardWritten?(changeCount)
-                if collapseAfterCopy {
+                if collapseAfterCopy && !keepOpenAfterCopy() {
                     onRequestCollapse?()
                 } else {
                     showCopiedFeedback(for: result.id)

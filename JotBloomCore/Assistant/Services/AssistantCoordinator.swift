@@ -12,14 +12,22 @@ public final class AssistantCoordinator: ObservableObject {
     public var modelConfigured: () -> Bool = { false }
     public var understand: ((UnderstandingInput) async throws -> TaskBrief)?
     public var routeIntent: ((String, ChatTurn?, Bool) async -> AssistantIntent)?
+    public var interpretReminderEdit: ((ReminderEditContext) async throws -> ReminderEdit)?
+    public var suggestMemory: ((String) async throws -> String?)?
     public var executionModel: TaskRuntime.Model? { didSet { scheduleExecution() } }
     public var supervisionModel: AgentSupervisor.Model? {
         didSet { let model = supervisionModel; Task { await agentService.configureSupervisor(model) } }
     }
     public var onUpdate: ((AssistantTask) -> Void)?
+    @Published public private(set) var discoveries: [AssistantDiscovery] = []
+    public var onImportantDiscovery: ((AssistantDiscovery) -> Void)?
+    private var discoveryTimer: Timer?
+    private var discoveryRevision = 0
     public var onReminder: (([AssistantReminder], Bool) -> Void)?
+    public let memory: AssistantMemoryController
     public let reminders: ReminderScheduler
     public let agentSettings: AssistantAgentSettings
+    public var searchCredentials: [AssistantSearchEngine: any CredentialStoring] = [:]
     public let agentService: AgentTaskService
     @Published public private(set) var agentAvailability = AgentAvailability()
     @Published public private(set) var checkingAgent = false
@@ -38,6 +46,7 @@ public final class AssistantCoordinator: ObservableObject {
     private var revision = 0
     public init(store: JotBloomStore, defaults: UserDefaults = .standard, agentConnector: any AgentConnector = CodexConnector()) {
         self.store = store; agentSettings = AssistantAgentSettings(defaults: defaults); agentService = AgentTaskService(store: store, connector: agentConnector); reminders = ReminderScheduler(store: store)
+        memory = AssistantMemoryController(store: store)
         reminders.onDue = { [weak self] values, missed in
             self?.onReminder?(values, missed)
             Task { @MainActor in try? await self?.reload() }
@@ -52,6 +61,7 @@ public final class AssistantCoordinator: ObservableObject {
             await agentService.configureSupervisor(supervisionModel)
             try await store.recoverAssistantTasks(); try await reload(); ready = true
             await reminders.start()
+            await refreshDiscoveries()
             for task in tasks where task.status == .received { scheduleUnderstanding(task.id) } }
         catch { feedback = "任务读取未完成，请重试。" }
     }
@@ -61,8 +71,55 @@ public final class AssistantCoordinator: ObservableObject {
         let reminders = try await store.assistantReminders().filter { $0.state != "pending" }
         guard revision == expected else { return }
         self.deliveredReminders = reminders
+        let oldTasks = self.tasks
         self.tasks = tasks; self.links = Dictionary(uniqueKeysWithValues: links.map { ($0.turn, $0) })
+        let observedTaskIDs = Set(discoveries.compactMap(\.taskID))
+        if !observedTaskIDs.isEmpty {
+            let previous = Dictionary(uniqueKeysWithValues: oldTasks.map { ($0.id, $0) })
+            let current = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+            if observedTaskIDs.contains(where: { previous[$0]?.status != current[$0]?.status || previous[$0]?.dueAt != current[$0]?.dueAt }) {
+                await refreshDiscoveries()
+            }
+        }
     }
+
+    public func refreshDiscoveries() async {
+        guard ready, !paused else { return }
+        discoveryRevision += 1
+        let generation = discoveryRevision
+        discoveryTimer?.invalidate()
+        let settings = agentSettings.discovery
+        let date = Date()
+        do {
+            try beginOperation()
+            defer { endOperation() }
+            let result = try await store.scanDiscoveries(now: date, zone: .current, settings: settings)
+            guard !paused, discoveryRevision == generation else { return }
+            if discoveries != result.shown { discoveries = result.shown }
+            if let important = result.important, !settings.glowOnly, !agentSettings.quiet { onImportantDiscovery?(important) }
+        } catch { feedback = "暂时无法读取萌生发现。" }
+        guard !paused, discoveryRevision == generation else { return }
+        var delay: TimeInterval = 1800
+        for minute in [settings.quietStart, settings.quietEnd, settings.reviewMinute] {
+            if let boundary = Calendar.current.nextDate(after: date, matching: DateComponents(hour: minute / 60, minute: minute % 60, second: 0), matchingPolicy: .nextTime) {
+                delay = min(delay, max(0.1, boundary.timeIntervalSinceNow))
+            }
+        }
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in Task { @MainActor in await self?.refreshDiscoveries() } }
+        discoveryTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    public func actOnDiscovery(_ value: AssistantDiscovery, dismiss: Bool = false) async throws -> String? {
+        try beginOperation(); defer { endOperation() }
+        let id = try await store.handleDiscovery(id: value.id, dismiss: dismiss, modelConfigured: modelConfigured(), now: Date(), zone: .current)
+        await refreshDiscoveries()
+        if value.kind == .weeklyReview, let id {
+            try await reload()
+            if let saved = tasks.first(where: { $0.id == id }), saved.status == .received { scheduleUnderstanding(id) }
+        }
+        return id
+    }
+    public func stopDiscoveryTimer() { discoveryRevision += 1; discoveryTimer?.invalidate(); discoveryTimer = nil }
     public func group(for task: AssistantTask) -> AssistantTaskGroup? {
         deliveredReminders.contains { $0.taskID == task.id } ? .attention : task.status.group
     }
@@ -81,7 +138,7 @@ public final class AssistantCoordinator: ObservableObject {
         if operations == 0 { let pending = waiters; waiters.removeAll(); pending.forEach { $0.resume() } }
     }
     public func pauseAndDrain() async {
-        paused = true; configurationWork?.cancel(); await reminders.pauseAndDrain()
+        paused = true; stopDiscoveryTimer(); configurationWork?.cancel(); await reminders.pauseAndDrain()
         executionMonitors.values.forEach { $0.cancel() }; executionMonitors.removeAll()
         await agentService.shutdown()
         for value in executionWork.values { value.cancel() }
@@ -91,7 +148,7 @@ public final class AssistantCoordinator: ObservableObject {
         if operations > 0 { await withCheckedContinuation { waiters.append($0) } }
         try? await reload()
     }
-    public func resume() { paused = false; Task { await reminders.start() }; scheduleExecution() }
+    public func resume() { paused = false; memory.refresh(); Task { await reminders.start(); await refreshDiscoveries() }; scheduleExecution() }
     @discardableResult
     public func receive(input: String, source: AssistantSource, attachments: [AssistantAttachment] = [],
                         id: String = UUID().uuidString, turn: ChatTurn? = nil) async throws -> AssistantTask {
@@ -161,6 +218,11 @@ public final class AssistantCoordinator: ObservableObject {
                 try await self.reload(); if let task = self.tasks.first(where: { $0.id == id }) { self.onUpdate?(task) }
                 let input = try await self.store.assistantUnderstandingInput(id: id, now: Date(), timeZone: .current)
                 var brief = try await understand(input)
+                if input.weeklyReview {
+                    brief.needsWork = true
+                    brief.recurrence = nil
+                    if brief.doneCriteria.isEmpty { brief.doneCriteria = "按主题整理所选灵感并写出回顾。" }
+                }
                 try TaskBriefValidator.validate(brief, timeZone: input.timeZone)
                 guard input.questionRounds < 2 || brief.questions.isEmpty else { throw SettingsError.responseInvalid }
                 try Task.checkCancellation()
@@ -169,6 +231,10 @@ public final class AssistantCoordinator: ObservableObject {
                 let explicit = brief.remindAt.flatMap { AssistantDates.parse($0, timeZone: input.timeZone) }
                 var times = AssistantDates.reminders(due: due, explicit: explicit, now: now, timeZone: input.timeZone,
                     dayBeforeMinute: self.agentSettings.reminderDayBefore, sameDayMinute: self.agentSettings.reminderSameDay)
+                if let rule = brief.recurrence, brief.questions.isEmpty {
+                    times = rule.next(after: now, zone: input.timeZone).map { [$0] } ?? []
+                    if times.isEmpty { brief.questions = [.init(id: "recurrenceEnd", text: "结束日期前没有下一次提醒，希望改到什么时候结束？", kind: "text", options: [])] }
+                }
                 if !brief.needsWork, times.isEmpty, brief.questions.isEmpty {
                     if let due, due > now { times = [due] }
                     else {
@@ -177,15 +243,17 @@ public final class AssistantCoordinator: ObservableObject {
                     }
                 }
                 let attached = try await self.store.assistantMaterials(taskID: id)
-                let candidates = try await self.store.assistantMaterialCandidates(keywords: brief.keywords)
+                let candidates = (input.weeklyReview || brief.recurrence != nil) ? [] : try await self.store.assistantMaterialCandidates(keywords: brief.keywords)
                 var materials = attached.map { AssistantMaterial($0, selected: $0.kind != .chat) }
                 let known = Set(materials.map(\.id))
                 materials += candidates.filter { !known.contains($0.id) }.enumerated().map { AssistantMaterial($0.element, selected: $0.offset < 3) }
                 materials = try await self.store.assistantCheckedMaterials(materials)
                 let output = AssistantOutputLocation.suggested(title: brief.title, now: input.now, reserved: self.tasks.compactMap { $0.plan?.outputDirectory }, parentPath: self.agentSettings.outputParent)
                 var plan = AssistantPlan(brief: brief, dueAt: due, reminders: times, materials: materials, outputDirectory: output)
+                if brief.recurrence != nil { plan.recurrenceZone = input.timeZone.identifier }
+                plan.memoryChoices = try self.store.choices(query: ([input.text] + brief.keywords).joined(separator: " "), previous: previousTask?.plan?.memoryChoices ?? [])
                 if explicit != nil { plan.reminderOrigins = Dictionary(uniqueKeysWithValues: times.map { (String($0), .explicit) }) }
-                if var previous = previousTask?.plan, previousTask?.status == .planReady || previous.reminderOrigins != nil {
+                if brief.recurrence == nil, var previous = previousTask?.plan, previousTask?.status == .planReady || previous.reminderOrigins != nil {
                     previous.reschedule(due: due, now: now, timeZone: input.timeZone,
                         dayBeforeMinute: self.agentSettings.reminderDayBefore, sameDayMinute: self.agentSettings.reminderSameDay)
                     plan.reminders = previous.reminders; plan.reminderOrigins = previous.reminderOrigins
@@ -194,7 +262,7 @@ public final class AssistantCoordinator: ObservableObject {
                 plan.restrictCodex(to: self.agentAvailability)
                 // A suggestion is only a visible default. Start is the sole grant.
                 plan.permissionMode = self.agentSettings.mode.rawValue
-                plan.autoFind = self.agentSettings.mode != .askAlways
+                plan.autoFind = !input.weeklyReview && self.agentSettings.mode != .askAlways
                 plan.allowNetwork = self.agentSettings.mode != .askAlways && brief.needsNetwork
                 try Task.checkCancellation(); guard self.workIDs[id] == generation else { return }
                 try await self.store.saveAssistantUnderstanding(id: id, brief: brief, plan: plan,
@@ -236,7 +304,7 @@ public final class AssistantCoordinator: ObservableObject {
             try await store.refreshAssistantPlan(id: id, plan: checked); try await reload()
             throw AssistantError.stale
         }
-        try await store.confirmAssistantPlan(id: id, plan: checked, now: Int64(Date().timeIntervalSince1970 * 1000))
+        try await store.confirmAssistantPlan(id: id, plan: checked, now: Int64(Date().timeIntervalSince1970 * 1000), searchEngine: agentSettings.searchEngine)
         try await reload(); await reminders.refresh()
         if let task = tasks.first(where: { $0.id == id }) { onUpdate?(task) }
         scheduleExecution()
@@ -248,7 +316,9 @@ public final class AssistantCoordinator: ObservableObject {
         let id = task.id
         let started = ProcessInfo.processInfo.systemUptime
         executionActivity[id] = started
-        let runtime = TaskRuntime(store: store, model: model, agent: agentService, changed: { [weak self] in await self?.executionChanged(id) })
+        let engine = task.scope?.searchEngine ?? agentSettings.searchEngine
+        let search = searchCredentials[engine].map { AssistantWebSearch(engine: engine, credentials: $0) }
+        let runtime = TaskRuntime(store: store, model: model, search: search, agent: agentService, changed: { [weak self] in await self?.executionChanged(id) })
         executionWork[id] = Task { [weak self] in
             await runtime.run(id: id)
             guard let self else { return }
@@ -256,6 +326,15 @@ public final class AssistantCoordinator: ObservableObject {
             self.executionMonitors.removeValue(forKey: id)?.cancel(); self.executionActivity[id] = nil
             await self.executionChanged(id)
             self.scheduleExecution()
+            if let suggest = self.suggestMemory, !self.paused, let evidence = try? self.store.suggestionEvidence(id: id) {
+                let generation = self.memory.generation
+                do { try self.beginOperation() } catch { return }
+                defer { self.endOperation() }
+                if let text = try? await suggest(evidence), !self.paused, generation == self.memory.generation {
+                    try? self.store.offerSuggestion(id: id,text: text)
+                    self.memory.refresh()
+                }
+            }
         }
         scheduleExecution()
         executionMonitors[id] = Task { [weak self] in
@@ -374,18 +453,52 @@ public final class AssistantCoordinator: ObservableObject {
         let shelf = try await store.loadFileShelf()
         return library + shelf.map { .file($0.url) }
     }
+    public func changeRecurrence(_ id: String, _ change: RecurrenceChange, expected: Int64) async throws {
+        try beginOperation(); defer { endOperation() }
+        try await store.changeSeries(id: id, change: change, expected: expected, now: Int64(Date().timeIntervalSince1970 * 1000))
+        try await reload()
+        await reminders.refresh()
+    }
     public func pendingReminders() async throws -> [AssistantReminder] { try await store.assistantReminders() }
     public func resolveReminders(_ ids: [String], snooze: Bool) async throws {
         try beginOperation(); defer { endOperation() }
         try await store.resolveAssistantReminders(ids: ids, snooze: snooze, now: Int64(Date().timeIntervalSince1970 * 1000))
         try await reload(); await reminders.refresh()
     }
-    public func routeChat(_ turn: ChatTurn, history: [ChatTurn], allowNote: Bool) async throws -> AssistantChatResult {
-        guard let routeIntent else { return .chat }
-        try beginOperation(); defer { endOperation() }
-        let intent = await routeIntent(turn.user, history.last, allowNote)
+    private func prepareReminderEdit(turn: ChatTurn, command: ReminderCommand, selection: AssistantTask? = nil) async throws -> PreparedReminderEdit? {
+        guard command.action == .reschedule,
+              let context = try await store.reminderEditContext(turn: turn, command: command, selection: selection) else { return nil }
+        guard let interpretReminderEdit else { throw SettingsError.missingModel }
+        let edit = try await interpretReminderEdit(context)
         try Task.checkCancellation()
-        let result = try await store.commitAssistantRoute(turn: turn, intent: intent)
+        return PreparedReminderEdit(context: context, change: edit)
+    }
+
+    public func chooseChatReminder(turn: ChatTurn, task: AssistantTask) async throws -> ChatTurn {
+        try beginOperation(); defer { endOperation() }
+        guard let action = ReminderCommand.choiceAction(turn.errorCode) else { throw AssistantError.stale }
+        let edit = try await prepareReminderEdit(turn: turn, command: .init(action: action, target: .choose), selection: task)
+        let receipt = try await store.chooseChatReminder(turn: turn, taskID: task.id, expectedUpdate: task.updatedAt, edit: edit)
+        try? await reload(); await reminders.refresh()
+        return receipt
+    }
+    public func routeChat(_ turn: ChatTurn, history: [ChatTurn], allowNote: Bool) async throws -> AssistantChatResult {
+        try beginOperation(); defer { endOperation() }
+        let intent: AssistantIntent
+        if allowNote, let command = ReminderCommand.direct(turn.user) { intent = .reminder(command) }
+        else if allowNote, let local = MemoryLanguage.localIntent(turn.user) { intent = local }
+        else if let routeIntent { intent = await routeIntent(turn.user, history.last, allowNote) }
+        else { return .chat }
+        try Task.checkCancellation()
+        if case .reminder = intent, let last = history.last, let taskID = links[last.token]?.taskID, let understanding = work[taskID] {
+            await understanding.value
+            try Task.checkCancellation()
+        }
+        var edit: PreparedReminderEdit?
+        if case .reminder(let command) = intent { edit = try await prepareReminderEdit(turn: turn, command: command) }
+        let result = try await store.commitAssistantRoute(turn: turn, intent: intent, edit: edit)
+        if case .reminder = intent { try? await reload(); await reminders.refresh() }
+        if case .handled(let row, _) = result, row.errorCode == "localMemory" { memory.refresh() }
         if case .task = intent {
             try await reload()
             if let saved = tasks.first(where: { $0.chatTurn == turn.token }) { onReceived?(saved); scheduleUnderstanding(saved.id) }

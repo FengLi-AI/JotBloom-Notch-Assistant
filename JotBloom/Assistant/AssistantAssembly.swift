@@ -15,6 +15,8 @@ final class AssistantAssembly {
     private var sleepPause: Task<Void, Never>?
     private var taskObservation: AnyCancellable?
     private var quietObservation: AnyCancellable?
+    private var discoveryObservation: AnyCancellable?
+    private var discoveryCapsule: (id: UUID, discovery: String)?
     var onPendingChanged: (Bool) -> Void = { _ in }
     private var taskNeedsAttention = false
     private var eventIDs: [String: Set<UUID>] = [:]
@@ -37,16 +39,32 @@ final class AssistantAssembly {
         viewModel = AssistantViewModel(coordinator: coordinator)
         viewModel.onSystemInteraction = { [weak chat] active in chat?.onSystemInteraction?(active) }
         coordinator.modelConfigured = { [weak chat] in chat?.configured == true }
+        coordinator.memory.onNoteCreated = { [weak chat] id in chat?.onSummaryCreated?(id) }
         chat.onSubmitTask = { [weak coordinator] input, attachments, token, session, prompt in
             guard let coordinator else { throw AssistantError.unavailable }
             return try await coordinator.submitChat(input: input, attachments: attachments, token: token, session: session, systemPrompt: prompt)
         }
+        chat.chatMemoryStrictMode = { [weak coordinator] in coordinator?.agentSettings.mode != .balanced }
         chat.onRoute = { [weak coordinator] turn, history, allowNote in
             guard let coordinator else { return .chat }
             return try await coordinator.routeChat(turn, history: history, allowNote: allowNote)
         }
         coordinator.onUpdate = { [weak self] task in self?.updated(task) }
         coordinator.onReminder = { [weak self] values, missed in self?.showReminders(values, missed: missed) }
+        discoveryObservation = coordinator.$discoveries.sink { [weak self] values in
+            guard let self else { return }
+            self.island.discoveryGlow = !values.isEmpty
+            if let capsule = self.discoveryCapsule, !values.contains(where: { $0.id == capsule.discovery }) {
+                self.island.resolve([capsule.id]); self.discoveryCapsule = nil
+            }
+        }
+        coordinator.onImportantDiscovery = { [weak self] value in
+            guard let self, !self.paused, self.island.gate.allowsPresentation else { return }
+            let id = UUID()
+            if let prior = self.discoveryCapsule { self.island.resolve([prior.id]) }
+            self.discoveryCapsule = (id, value.id)
+            self.island.receive(.init(id: id, priority: .received, tone: .orange, compactText: value.text, title: "萌生发现", body: value.text, actions: [.init("showUpdates", "查看")], policy: .completed))
+        }
         coordinator.onReceived = { [weak self] task in self?.received(task) }
         taskObservation = coordinator.$tasks.sink { [weak self] tasks in
             guard let self else { return }
@@ -55,7 +73,7 @@ final class AssistantAssembly {
             self.refreshPending()
             let active = Set(tasks.filter { !$0.status.isTerminal }.map(\.id))
             for (event, stored) in self.reminderContents {
-                let remaining = stored.0.filter { value in active.contains(value.taskID) && self.coordinator.deliveredReminders.contains { $0.id == value.id } }
+                let remaining = stored.0.filter { value in (active.contains(value.taskID) || value.recurring) && self.coordinator.deliveredReminders.contains { $0.id == value.id } }
                 if remaining.count != stored.0.count {
                     self.island.resolve([event]); self.reminderEvents[event] = nil; self.reminderContents[event] = nil
                     if !remaining.isEmpty { self.showReminders(remaining, missed: stored.1) }
@@ -85,6 +103,19 @@ final class AssistantAssembly {
         island.gate.panelIsVisible = { [weak self] in self?.panelVisible() == true }
         island.onAction = { [weak self] action, events in
             guard let self, self.canInteract() else { return false }
+            if action.id == "dismiss" { return true }
+            if action.id == "returnToCodex", !events.isEmpty, events.allSatisfy({ $0.codexSource == .desktop }) {
+                // The click is the only action that can transfer focus. Never
+                // launch a closed host, or guess which terminal is associated.
+                let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex")
+                return apps.count == 1 && apps[0].activate(options: [])
+            }
+            if action.id == "stopSeries", let taskID = events.first?.taskID,
+               let next = self.coordinator.tasks.first(where: { $0.id == taskID })?.plan?.reminders.first {
+                Task { do { try await self.coordinator.changeRecurrence(taskID, .stop, expected: next) }
+                    catch { self.viewModel.feedback = error.localizedDescription } }
+                return false
+            }
             if ["ack", "snooze"].contains(action.id) {
                 let ids = events.flatMap { self.reminderEvents[$0.id] ?? [] }
                 Task {
@@ -119,7 +150,7 @@ final class AssistantAssembly {
         island.start()
         for name in [NSNotification.Name.NSSystemClockDidChange, NSNotification.Name.NSSystemTimeZoneDidChange] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in await self?.coordinator.reminders.refresh(missed: true) }
+                Task { @MainActor in await self?.coordinator.reminders.refresh(missed: true); await self?.coordinator.refreshDiscoveries() }
             })
         }
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -131,7 +162,13 @@ final class AssistantAssembly {
                 await self?.coordinator.reminders.refresh(missed: true)
             }
         })
-        startup = Task { [weak self] in await self?.coordinator.start(); await self?.coordinator.checkAgent() }
+        startup = Task { [weak self] in
+            await self?.coordinator.start()
+            // Reviewing the preview should not launch the user's installed
+            // agent. It remains available through explicit detection in Settings.
+            guard !BloomInstall.isPreview, !Task.isCancelled else { return }
+            await self?.coordinator.checkAgent()
+        }
     }
     func configureLanguage(credentials: any CredentialStoring, settings: @escaping () -> AppSettings) {
         coordinator.understand = { input in
@@ -141,11 +178,24 @@ final class AssistantAssembly {
             guard settings().main == config else { throw CancellationError() }
             return brief
         }
+        coordinator.interpretReminderEdit = { context in
+            let config = settings().main
+            guard let key = try await credentials.readWithoutInteraction(.main) else { throw SettingsError.missingKey }
+            let edit = try await ReminderEditService().interpret(context, configuration: config, key: key)
+            guard settings().main == config else { throw CancellationError() }
+            return edit
+        }
         coordinator.routeIntent = { input, previous, allowNote in
             let appSettings = settings(), resolved = appSettings.resolvedConfiguration(for: .auxiliary)
             let config = resolved.credentialSlot == .main ? resolved.configuration : appSettings.main
             guard let key = try? await credentials.readWithoutInteraction(.main) else { return .chat }
             return await IntentRouter().route(input, previous: previous, allowNote: allowNote, configuration: config, key: key)
+        }
+        coordinator.suggestMemory = { [weak coordinator] evidence in
+            let resolved = settings().resolvedConfiguration(for: .auxiliary)
+            guard let key = try await credentials.readWithoutInteraction(resolved.credentialSlot) else { throw SettingsError.missingKey }
+            guard coordinator?.memory.paused == false else { return nil }
+            return try await MemorySuggester.suggest(evidence,configuration: resolved.configuration,key: key)
         }
         coordinator.executionModel = { context in
             let config = await MainActor.run { settings().main }
@@ -181,7 +231,7 @@ final class AssistantAssembly {
         case .understanding: text = "正在理解"; action = .init("task", "查看任务")
         case .needsInfo: text = "有几件事想确认"; action = .init("task", "回答")
         case .planReady: text = "计划准备好了"; action = .init("task", "看计划")
-        case .scheduled: text = "已设好：" + (task.plan?.reminders.first.map(AssistantDates.text) ?? "提醒"); action = .init("undoReminder", "撤销")
+        case .scheduled: text = "已设好：" + (task.brief?.recurrence.map { $0.label + "，下一次 " } ?? "") + (task.plan?.reminders.first.map(AssistantDates.text) ?? "提醒"); action = .init("undoReminder", "撤销")
         case .failed: text = task.scope == nil ? "没能理解，可以重试或改写" : "没做成，已有结果保留"; action = .init("task", "查看")
         case .completed: text = "结果写好了"; action = .init("task", "查看结果")
         case .waitingUser:
@@ -202,9 +252,15 @@ final class AssistantAssembly {
     private func showReminders(_ values: [AssistantReminder], missed: Bool) {
         let id = UUID(); reminderEvents[id] = values.map(\.id); reminderContents[id] = (values, missed)
         let text = missed ? "你不在时错过了 \(values.count) 个提醒" : values.count == 1 ? values[0].title : "\(values.count) 件事到提醒时间了"
+        let actions: [IslandAction]
+        if values.count == 1, values[0].recurring, !values[0].endsSeries {
+            actions = [.init("ack", "跳过这次"), .init("stopSeries", "停止重复")]
+        } else if values.contains(where: \.recurring) {
+            actions = [.init("ack", "知道了"), .init("showUpdates", "查看任务")]
+        } else { actions = [.init("snooze", "晚点再说"), .init("ack", "知道了")] }
         island.receive(.init(id: id, taskID: values.count == 1 ? values[0].taskID : nil, priority: .reminder, tone: .blue,
             compactText: text, title: text, body: values.map { $0.title + " · " + AssistantDates.text($0.fireAt) }.joined(separator: "\n"),
-            actions: [.init("snooze", "晚点再说"), .init("ack", "知道了")], policy: .reminder))
+            actions: actions, policy: .reminder))
     }
     private func received(_ task: AssistantTask) {
         guard !paused else { return }
@@ -247,7 +303,7 @@ final class AssistantAssembly {
     }
     func resume() { paused = false; coordinator.resume() }
     func stop() {
-        paused = true; startup?.cancel(); coordinator.reminders.stop(); drop.stop(); menuDrop.stop(); island.stop()
+        paused = true; startup?.cancel(); coordinator.stopDiscoveryTimer(); coordinator.reminders.stop(); drop.stop(); menuDrop.stop(); island.stop()
         for token in observers { NotificationCenter.default.removeObserver(token); NSWorkspace.shared.notificationCenter.removeObserver(token) }
         observers.removeAll()
     }

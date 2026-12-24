@@ -22,6 +22,29 @@ final class AssistantPlanningTests: XCTestCase {
         }
         XCTFail("Expected \(status), actual \(coordinator.tasks.map(\.status))"); throw AssistantError.unavailable
     }
+    func testExplicitWeeklyReminderGoesDirectlyToScheduledAndCanBeUndone() async throws {
+        let rule = RecurrenceRule(frequency: .weekly, weekdays: [5], time: "17:00")
+        var example = brief(work: false)
+        example.recurrence = rule
+        let output = try JotBloomStore.assistantJSON(example)
+        coordinator.understand = { input in
+            XCTAssertEqual(input.text, "每周五下午5点提醒我写周报")
+            return try TaskBriefValidator.parse(output, timeZone: input.timeZone)
+        }
+        coordinator.executionModel = { _ in XCTFail("reminders must not run tools"); throw ChatError.stale }
+        let task = try await coordinator.receive(input: "每周五下午5点提醒我写周报", source: .notchText)
+        let saved = try await waitStatus(task.id, .scheduled)
+        XCTAssertEqual(saved.plan?.brief.recurrence?.label, "每周五 17:00")
+        XCTAssertEqual(saved.plan?.reminders.count, 1)
+        XCTAssertNil(saved.scope)
+        let first = try XCTUnwrap(saved.plan?.reminders.first)
+        let parts = Calendar.current.dateComponents([.weekday,.hour,.minute], from: Date(timeIntervalSince1970: Double(first) / 1000))
+        XCTAssertEqual(parts.weekday, 6); XCTAssertEqual(parts.hour, 17); XCTAssertEqual(parts.minute, 0)
+        try await coordinator.cancel(id: task.id)
+        let active = try await store.assistantReminders()
+        XCTAssertTrue(active.isEmpty)
+    }
+
     func testUnavailableCodexRecommendationAndDraftCannotEnableButSelfWorkStillStarts() async throws {
         var value = brief(); value.needsCodex = true
         let recommended = value
@@ -237,6 +260,19 @@ final class AssistantPlanningTests: XCTestCase {
         do { _ = try await TaskUnderstandingService(transport: invalid).understand(input, configuration: .init(baseURL: "https://example.com", model: "test"), key: "test-only"); XCTFail() } catch { }
         let invalidCount = await invalid.requests.count; XCTAssertEqual(invalidCount, 2)
     }
+    func testRecognizedReminderWithMissingActionRequestsRepairOnlyOnce() async {
+        let missing = #"{"intent":"reminder","confidence":"high"}"#
+        let valid = #"{"intent":"reminder","confidence":"high","action":"reschedule","reference":"previous"}"#
+        for (repair, expected) in [(valid, AssistantIntent.reminder(.init(action: .reschedule, target: .previous))), ("{}", .incompleteReminder)] {
+            let transport = PlanningTransport([missing, repair])
+            let result = await IntentRouter(transport: transport).route("只把下一次提前两小时", previous: nil, allowNote: true,
+                                                                        configuration: .init(baseURL: "https://example.com", model: "fixture"), key: "fixture")
+            let count = await transport.requests.count
+            XCTAssertEqual(result, expected)
+            XCTAssertEqual(count, 2)
+        }
+    }
+
     func testIntentFailureDoesNotRetryAndUsesFourSecondBudget() async {
         let transport = PlanningTransport(["invalid", #"{"intent":"task","confidence":"high"}"#])
         let result = await IntentRouter(transport: transport).route("你好", previous: nil, allowNote: true, configuration: .init(baseURL: "https://example.com", model: "test"), key: "test-only")

@@ -31,7 +31,7 @@ public enum ToolValue: Codable, Equatable, Sendable {
 public enum ToolRisk: String, Sendable { case direct, notify, ask }
 public enum AssistantToolName: String, Codable, CaseIterable, Sendable {
     case searchMaterials = "search_materials", readMaterial = "read_material", readUserFile = "read_user_file"
-    case readURL = "read_url", writeResult = "write_result_file", readResult = "read_result_file", listResults = "list_result_files"
+    case webSearch = "web_search", readURL = "read_url", writeResult = "write_result_file", readResult = "read_result_file", listResults = "list_result_files"
     case delegateToCodex = "delegate_to_codex", continueCodex = "continue_codex"
     case setReminder = "set_reminder", saveInspiration = "save_inspiration", askUser = "ask_user", requestScope = "request_scope", finish
     public var risk: ToolRisk {
@@ -44,7 +44,8 @@ public enum AssistantToolName: String, Codable, CaseIterable, Sendable {
         case .searchMaterials: return "查找相关灵感和提示词"
         case .readMaterial: return "读取已允许的资料"
         case .readUserFile: return "读取你提供的文件"
-        case .readURL: return "读取你提供的网页"
+        case .webSearch: return "搜索公开网页"
+        case .readURL: return "读取网页"
         case .writeResult: return "写入任务结果文件"
         case .readResult: return "检查已写好的结果"
         case .listResults: return "检查结果文件列表"
@@ -97,6 +98,7 @@ public enum StepValidator {
         let keys: Set<String>
         switch action.tool {
         case .delegateToCodex, .continueCodex: keys = ["instructions", "answersCodexQuestion", "answerEvidence"]
+        case .webSearch: keys = ["query"]
         case .searchMaterials: keys = ["keywords"]
         case .readMaterial, .readUserFile: keys = ["id"]
         case .readURL: keys = ["url"]
@@ -143,6 +145,7 @@ public enum StepValidator {
         case .searchMaterials:
             guard let words = action.args["keywords"]?.strings, !words.isEmpty, words.count <= 5, words.allSatisfy({ !$0.isEmpty && $0.count <= 80 }) else { throw ExecutionError.invalid("keywords 需要 1 到 5 个短关键词。") }
         case .readMaterial, .readUserFile: _ = try text("id", max: 4096)
+        case .webSearch: _ = try SearchQueryValidator.validate(action.args["query"]?.text ?? "")
         case .readURL: _ = try text("url", max: 4096)
         case .writeResult:
             try AssistantResultFiles.validateName(text("name", max: 180)); _ = try text("content", max: 100_000, empty: true)
@@ -177,8 +180,11 @@ public enum PermissionGate {
             guard scope.materials.contains(where: { $0.id == id && $0.kind != .file }) || (scope.autoFind && state.discovered.contains(where: { $0.id == id && [.inspiration, .prompt].contains($0.kind) })) else { return .deny("这条资料不在允许范围内，请先查找并申请资料。") }
         case .readUserFile:
             guard scope.materials.contains(where: { $0.id == id && $0.kind == .file }) else { return .deny("只能读取用户勾选或拖入并确认的文件。") }
+        case .webSearch:
+            guard scope.allowNetwork else { return .deny("联网尚未允许，请用 request_scope 申请。") }
+            guard (try? SearchQueryValidator.validate(action.args["query"]?.text ?? "")) != nil else { return .deny("搜索词未通过检查。") }
         case .readURL:
-            guard state.userURLs.contains(action.args["url"]?.text ?? "") else { return .deny("只能读取用户给出的完整地址，不能拼接参数或读取页面中的链接。") }
+            guard state.readableURLs.contains(action.args["url"]?.text ?? "") else { return .deny("只能读取用户给出的原链接或本任务搜索结果中的原链接。") }
             guard scope.allowNetwork else { return .deny("联网尚未允许，请用 request_scope 申请。") }
         case .requestScope:
             let kind = action.args["kind"]?.text ?? ""
@@ -207,6 +213,9 @@ public struct AssistantExecutionState: Codable, Equatable, Sendable {
     // Optional for compatibility with runtime rows written before this field existed.
     public var declinedMaterials: Set<String>? = nil
     public var userURLs: [String] = []
+    public var searchURLs: [String]? = nil
+    public var retrySearch: String? = nil
+    var readableURLs: [String] { userURLs + (searchURLs ?? []) }
     public var supplements: [String] = []
     public var codexUserAnswer: CodexUserAnswer? = nil
     public var lastFingerprint = ""
@@ -223,6 +232,7 @@ public struct AssistantExecutionStep: Identifiable, Equatable, Sendable {
     public let result: String
     public let undo: String?
     public let undone: Bool
+    public var decision: String = "allow"
 }
 public struct AssistantRuntimeQuestion: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID().uuidString
@@ -233,6 +243,7 @@ public struct AssistantRuntimeQuestion: Codable, Equatable, Identifiable, Sendab
     public var stepID: Int64?
     public var agent: AgentApproval? = nil
     public var codexThreadID: String? = nil
+    public var searchQuery: String? = nil
 }
 public struct CodexUserAnswer: Codable, Equatable, Sendable {
     public var threadID: String

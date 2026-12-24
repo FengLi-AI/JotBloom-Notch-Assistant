@@ -47,7 +47,7 @@ final class AssistantMigrationTests: XCTestCase {
             for table in ["inspirations", "clipboard_items", "prompts", "chat_sessions", "chat_messages", "drafts", "file_shelf"] {
                 func rows(_ db: SQLiteConnection) throws -> [String] {
                     // Compare every original column byte-for-byte through SQLite's canonical dump.
-                    let columns = try db.prepare("PRAGMA table_info(\(table))", operation: "columns")
+                    let columns = try backup.prepare("PRAGMA table_info(\(table))", operation: "original_columns")
                     var names: [String] = []; while try columns.stepRow() { names.append(columns.text(at: 1)) }
                     let expression = names.map { "quote(\($0))" }.joined(separator: "||'|'||")
                     let values = try db.prepare("SELECT \(expression) FROM \(table) ORDER BY rowid", operation: "values")
@@ -101,7 +101,7 @@ final class AssistantMigrationTests: XCTestCase {
         let reminders = try await store.assistantReminders()
         XCTAssertEqual(reminders.count, 1); XCTAssertEqual(reminders.first?.origin, .auto)
         XCTAssertEqual(reminders.first?.fireAt, 987654321); XCTAssertEqual(reminders.first?.id, "reminder")
-        XCTAssertEqual(try store.schemaVersionSynchronously(), 12)
+        XCTAssertEqual(try store.schemaVersionSynchronously(), DatabaseMigrator.currentVersion)
         let backup = try SQLiteConnection(databaseURL: url.appendingPathExtension("bak-v11"), readOnly: true); defer { backup.close() }
         XCTAssertEqual(try backup.userVersion(), 11)
         XCTAssertThrowsError(try backup.prepare("SELECT origin FROM assistant_reminders", operation: "old_schema"))
@@ -109,6 +109,27 @@ final class AssistantMigrationTests: XCTestCase {
             XCTAssertThrowsError(try upgraded.execute("UPDATE assistant_reminders SET origin='unknown'", operation: "invalid_origin"))
             try DatabaseMigrator.bootstrap(upgraded) // Reopening v12 does not replay ALTER TABLE.
         }
+    }
+    func testRealVersionTwelveMemoryUpgradeAndAtomicRollback() throws {
+        let root = try TestTemporaryDirectory.make(); defer { TestTemporaryDirectory.remove(root) }
+        let url = root.appendingPathComponent(DataDirectoryResolver.databaseFileName)
+        let db = try SQLiteConnection(databaseURL: url)
+        try versionEight(db); try DatabaseMigrator.migrateVersionEightToNine(db)
+        try DatabaseMigrator.migrateVersionNineToTen(db); try DatabaseMigrator.migrateVersionTenToEleven(db)
+        try DatabaseMigrator.migrateVersionElevenToTwelve(db)
+        try db.execute("CREATE TABLE assistant_recurrences(marker TEXT)",operation: "migration_collision")
+        XCTAssertThrowsError(try DatabaseMigrator.migrateVersionTwelveToThirteen(db))
+        XCTAssertEqual(try db.userVersion(),12)
+        XCTAssertFalse(try db.objectExists(type: "table",name: "assistant_memories"))
+        try db.execute("DROP TABLE assistant_recurrences",operation: "release_fixture")
+        db.close()
+        let store = try JotBloomStore(dataDirectoryURL: root); defer { store.close() }
+        XCTAssertEqual(try store.schemaVersionSynchronously(),13)
+        let backup = try SQLiteConnection(databaseURL: url.appendingPathExtension("bak-v12"),readOnly: true)
+        defer { backup.close() }
+        XCTAssertEqual(try backup.userVersion(),12)
+        XCTAssertFalse(try backup.objectExists(type: "table",name: "assistant_memories"))
+        try store.performSync { try DatabaseMigrator.validateVersionThirteen($0) }
     }
     func testReminderOriginMigrationConflictRollsBackVersion() throws {
         let directory = try TestTemporaryDirectory.make(); defer { TestTemporaryDirectory.remove(directory) }

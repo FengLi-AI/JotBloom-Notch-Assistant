@@ -1,6 +1,6 @@
 import Foundation
 
-enum CodexHost: String {
+enum CodexHost: String, Sendable {
     case vscode, desktop, terminal
     var bundleIDs: Set<String> {
         switch self {
@@ -20,7 +20,7 @@ enum CodexHost: String {
     }
 }
 
-struct CodexCompletion {
+struct CodexCompletion: Sendable {
     let thread: String
     let turn: String
     let completedAt: Date

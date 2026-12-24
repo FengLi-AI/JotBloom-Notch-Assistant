@@ -6,10 +6,52 @@ public final class FileShelfViewModel: ObservableObject {
     @Published public private(set) var items: [FileReference] = []
     @Published public private(set) var busy = false
     @Published public private(set) var ready = false
-    @Published public var feedback: String?
+    @Published public var feedback: String? { didSet { lastImport = nil } }
+    /// Retain the complete breakdown for diagnostics and the classic interface.
+    /// A compact receipt only reports counts that help with the next action.
+    private var lastImport: (added: Int, existing: Int, failed: Int, reason: String?)?
+    public var shelfReceipt: String? {
+        guard let lastImport else { return feedback }
+        var parts = [String]()
+        if lastImport.added > 0 { parts.append("已加入 \(lastImport.added) 项") }
+        if lastImport.existing > 0 { parts.append("\(lastImport.existing) 项已存在") }
+        if lastImport.failed > 0 {
+            parts.append("\(lastImport.failed) 项未加入，\(lastImport.reason ?? "无法访问")")
+        }
+        return parts.joined(separator: " · ")
+    }
     @Published public var kind: ShelfFileKind? { didSet { if oldValue != kind { selection.removeAll() } } }
     @Published public var date: ClipboardDateFilter = .all { didSet { if oldValue != date { selection.removeAll() } } }
-    @Published public var selection: Set<UUID> = []
+    @Published public var selection: Set<UUID> = [] {
+        didSet { if oldValue != selection { endInspection() } }
+    }
+    public struct Inspection: Equatable {
+        public let files: [FileReference]
+        public fileprivate(set) var index: Int
+        public var current: FileReference { files[index] }
+    }
+    @Published public private(set) var inspection: Inspection?
+
+    /// Preview in the order shown by the shelf. Navigation never modifies
+    /// the user's selection and cannot expose a file outside the filter.
+    public func inspectSelection() {
+        guard ready, !busy, !confirmingClear, !selection.isEmpty, canMutate() else { return }
+        let files = visibleItems.filter { selection.contains($0.id) }
+        guard !files.isEmpty else { return }
+        inspection = Inspection(files: files, index: 0)
+    }
+
+    public func stepInspection(forward: Bool) {
+        guard var page = inspection else { return }
+        let next = page.index + (forward ? 1 : -1)
+        guard page.files.indices.contains(next) else { return }
+        page.index = next
+        inspection = page
+    }
+
+    public func endInspection() {
+        if inspection != nil { inspection = nil }
+    }
     @Published public private(set) var problems: [UUID: String] = [:]
     @Published public var confirmingClear = false
     @Published public private(set) var canUndo = false
@@ -79,6 +121,7 @@ public final class FileShelfViewModel: ObservableObject {
         undoItems = nil; canUndo = false
         selection = ids; for id in ids { problems[id] = nil }
         feedback = "新增 \(newCount) 项 · 重复 \(repeated) 项 · 失败 \(failed) 项" + (failed > 0 ? "：\(reason ?? "无法访问")" : "")
+        lastImport = (newCount, repeated, failed, reason)
         return failed == 0
     }
     public func move(_ ids: Set<UUID>, before target: UUID?) async {
@@ -86,7 +129,7 @@ public final class FileShelfViewModel: ObservableObject {
         busy = true; defer { busy = false }
         let next = FileShelfOrder.moving(ids, before: target, items: items, visible: visibleItems)
         guard next != items else { return }
-        if await persist(next) { undoItems = nil; canUndo = false }
+        if await persist(next) { undoItems = nil; canUndo = false; feedback = nil }
     }
     public func removeSelection() async { await remove(selection.intersection(Set(visibleItems.map(\.id)))) }
     public func clearConfirmed() async {
@@ -130,7 +173,12 @@ public final class FileShelfViewModel: ObservableObject {
         return urls
     }
     private func persist(_ next: [FileReference]) async -> Bool {
-        do { try await store.saveFileShelf(next); items = next; return true }
+        do {
+            try await store.saveFileShelf(next)
+            endInspection()
+            items = next
+            return true
+        }
         catch { feedback = "未能保存中转站，原有记录和原文件保持不变"; return false }
     }
 }

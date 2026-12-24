@@ -9,6 +9,7 @@ struct GlobalSearchRow: View {
     let onActivate: () -> Void
 
     @Environment(\.bloomExpanded) private var expanded
+    @Environment(\.isStudio) private var studio
     @State private var isHovering = false
 
     var body: some View {
@@ -16,19 +17,19 @@ struct GlobalSearchRow: View {
             HStack(spacing: 8) {
                 BloomSymbol(symbolName)
                     .font(BloomTypography.font(16))
-                    .foregroundColor(primaryColor)
+                    .foregroundColor(studio ? StudioPalette.signal : primaryColor)
                     .frame(width: 20)
                     .accessibilityHidden(true)
 
                 Text(attributedText)
-                    .modifier(BloomType(size: expanded ? 14 : 12))
+                    .modifier(BloomType(size: expanded ? 14 : studio ? 13 : 12))
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                Text(isCopied ? "已复制" : relativeTime)
+                Text(isCopied ? "已复制" : studio && isHovering ? actionName : relativeTime)
                     .font(BloomTypography.font(11))
-                    .foregroundColor(secondaryColor)
+                    .foregroundColor(studio && isHovering ? StudioPalette.signal : secondaryColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -37,9 +38,9 @@ struct GlobalSearchRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: .infinity).frame(height: expanded ? 58 : 48)
+        .frame(maxWidth: .infinity).frame(height: studio ? 39 : expanded ? 58 : 48)
         .background {
-            RoundedRectangle(cornerRadius: expanded ? 20 : 14, style: .continuous)
+            RoundedRectangle(cornerRadius: studio ? 11 : expanded ? 20 : 14, style: .continuous)
                 .fill(backgroundColor)
                 .padding(.horizontal, 1)
         }
@@ -56,7 +57,10 @@ struct GlobalSearchRow: View {
         for segment in result.segments {
             var part = AttributedString(segment.text)
             part.foregroundColor = primaryColor
-            if segment.isHighlighted {
+            if studio && segment.isHighlighted {
+                part.backgroundColor = StudioPalette.signal.opacity(0.16)
+                part.foregroundColor = StudioPalette.signal
+            } else if segment.isHighlighted {
                 part.backgroundColor = isSelected
                     ? BloomTheme.primary
                     : BloomTheme.blue.opacity(0.2)
@@ -70,6 +74,13 @@ struct GlobalSearchRow: View {
     }
 
     private var symbolName: String {
+        if studio {
+            switch result.source {
+            case .inspiration: return "lightbulb"
+            case .clipboard: return "clipboard"
+            case .prompt: return "text.quote"
+            }
+        }
         switch result.leadingKind {
         case .text:
             return "text.alignleft"
@@ -82,24 +93,28 @@ struct GlobalSearchRow: View {
 
     private var backgroundColor: Color {
         if isSelected {
-            return BloomTheme.selected
+            return studio ? StudioPalette.selection : BloomTheme.selected
         }
         if isHovering {
-            return BloomTheme.well
+            return studio ? StudioPalette.well : BloomTheme.well
         }
         return .clear
     }
 
     private var primaryColor: Color {
-        isSelected
-            ? BloomTheme.text
-            : BloomTheme.text
+        studio ? StudioPalette.text : BloomTheme.text
     }
 
     private var secondaryColor: Color {
-        isSelected
-            ? BloomTheme.text
-            : BloomTheme.muted
+        studio ? StudioPalette.secondary : isSelected ? BloomTheme.text : BloomTheme.muted
+    }
+
+    private var actionName: String {
+        switch result.source {
+        case .inspiration: return "打开灵感"
+        case .clipboard: return "复制"
+        case .prompt: return "打开提示词"
+        }
     }
 
     private var actionHint: String {

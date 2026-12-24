@@ -11,6 +11,98 @@ final class LibraryOrganizationTests: XCTestCase {
         }
         XCTFail("prompt model did not settle")
     }
+    func testCreatingPromptPreservesQuickNoteEvenWhenDraftIsDiscarded() async throws {
+        let model = PromptLibraryViewModel(store: store, writer: TenBTestWriter())
+        try store.persistDraftSynchronously(kind: .inspiration, content: "未完成的速记", updatedAtUTCms: 1)
+        model.newPrompt()
+        XCTAssertTrue(model.isEditorOpen)
+        model.detailContent = "提炼关键词\n请保留原文"
+        XCTAssertFalse(model.flushEdit())
+        XCTAssertFalse(model.closeEditor())
+        model.saveDetail()
+        try await settle(model)
+        let identifier = try XCTUnwrap(model.detailID)
+        XCTAssertFalse(model.hasUnsavedDetail)
+        XCTAssertEqual(try store.promptSynchronously(id: identifier)?.title, "提炼关键词")
+        XCTAssertTrue(model.closeEditor())
+        model.newPrompt()
+        model.detailContent = "不要保留这一条"
+        XCTAssertTrue(model.closeEditor(discard: true))
+        let items = try await store.listPrompts()
+        XCTAssertEqual(items.map(\.id), [identifier])
+        XCTAssertEqual(try store.loadDraftSynchronously(kind: .inspiration)?.content, "未完成的速记")
+    }
+
+    func testAutomaticPromptTitleFollowsBodyUntilNamedAndSurvivesReopening() async throws {
+        let model = PromptLibraryViewModel(store: store, writer: TenBTestWriter())
+        model.newPrompt()
+        model.detailContent = "自动标题\r\n内容"
+        model.saveDetail()
+        try await settle(model)
+        XCTAssertTrue(model.detailUsesAutomaticTitle)
+        let id = try XCTUnwrap(model.detailID)
+        model.detailContent = "\n✨ 新的开头\n保留下面的内容"
+        model.saveDetail(automaticTitle: true)
+        try await settle(model)
+        XCTAssertEqual(model.detailTitle, "✨ 新的开头")
+        XCTAssertEqual(try store.promptSynchronously(id: id)?.content, model.detailContent)
+        XCTAssertTrue(model.closeEditor())
+        model.openEditor(id)
+        try await settle(model)
+        XCTAssertTrue(model.detailUsesAutomaticTitle)
+        model.detailTitle = "✨ 新的"
+        model.saveDetail()
+        try await settle(model)
+        XCTAssertFalse(model.detailUsesAutomaticTitle)
+        model.detailContent = "新的指令"
+        model.saveDetail()
+        try await settle(model)
+        XCTAssertEqual(try store.promptSynchronously(id: id)?.title, "✨ 新的")
+        XCTAssertEqual(try store.promptSynchronously(id: id)?.titleSource, .user)
+    }
+
+    func testPromptFirstScreenIsBoundedAndRefreshContinuesNormally() async throws {
+        for index in 0..<10 { _ = try await prompt("快速预览 \(index)") }
+        let model = PromptLibraryViewModel(store: store, writer: TenBTestWriter())
+        model.prepareFirstScreen()
+        try await settle(model)
+        XCTAssertEqual(model.items.count, 6)
+        XCTAssertTrue(model.hasMore)
+        let ids = model.items.map(\.id)
+        model.activate()
+        try await settle(model)
+        XCTAssertEqual(model.items.count, 10)
+        XCTAssertEqual(model.items.prefix(6).map(\.id), ids)
+        XCTAssertFalse(model.hasMore)
+        model.prepareFirstScreen()
+        XCTAssertEqual(model.items.count, 10)
+    }
+
+    func testPinnedPromptCopyKeepsWorkspaceAndAdvancesClipboardBaseline() async throws {
+        let id = try await prompt("保留工作区")
+        let model = PromptLibraryViewModel(store: store, writer: TenBTestWriter())
+        model.keepOpenAfterCopy = { true }
+        model.onRequestCollapse = { XCTFail("Pinned workspace dismissed") }
+        var baseline: Int?
+        model.onPasteboardWritten = { baseline = $0 }
+        model.copy(id, collapse: true)
+        try await settle(model)
+        XCTAssertNotNil(baseline)
+    }
+
+    func testFilteringPromptsKeepsTheDisplayedPageUntilTheNewPageArrives() async throws {
+        let id = try await prompt("切换时不能先清空")
+        let model = PromptLibraryViewModel(store: store, writer: TenBTestWriter())
+        model.activate()
+        try await settle(model)
+        model.favoritesOnly = true
+        XCTAssertEqual(model.items.map(\.id), [id])
+        model.favoritesOnly = false
+        model.favoritesOnly = true
+        try await settle(model)
+        XCTAssertTrue(model.items.isEmpty)
+    }
+
     func testSaveAsFromFavoritesProvidesExplicitRevealAndKeepsOriginal() async throws {
         let id = try await prompt("原提示词正文")
         try await store.setPromptFavorite(id: id, favorite: true)

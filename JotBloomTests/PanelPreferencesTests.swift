@@ -2,6 +2,50 @@ import XCTest
 @testable import JotBloomCore
 
 final class PanelPreferencesTests: XCTestCase {
+    func testDefaultIsDarkAndManualOverridesSurviveAnUpgrade() throws {
+        let suite = "JotBloomTests.Tone.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PanelPreferencesStore(defaults: defaults)
+        let first = store.load()
+        XCTAssertFalse(first.usesDaylight)
+        XCTAssertEqual(first.resolvedAppearance(at: 9), .dark)
+        defaults.set(["appearance": "light"], forKey: "jotbloom.panel.preferences.v1")
+        var older = store.load()
+        XCTAssertEqual(older.resolvedAppearance(at: 23), .light)
+        older.usesDaylight = true
+        older.daylight = PanelDaylight(morning: 7, evening: 20)
+        store.save(older)
+        XCTAssertEqual(store.load(), older)
+        for hour in 0..<24 {
+            XCTAssertEqual(older.resolvedAppearance(at: hour), (7..<20).contains(hour) ? .light : .dark)
+        }
+        older.edition = .classic
+        XCTAssertEqual(older.resolvedAppearance(at: 23), .light)
+        older.edition = .modern
+        older.appearance = .dark
+        XCTAssertFalse(older.usesDaylight)
+        XCTAssertEqual(older.resolvedAppearance(at: 10), .dark)
+        XCTAssertEqual(PanelDaylight(morning: 12, evening: -1), PanelDaylight())
+    }
+
+    func testDaylightSchedulesOnlyTheNextLocalBoundary() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let times = PanelDaylight()
+        for day in [8, 9, 10] {
+            let night = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 3, day: day, hour: 0)))
+            let dawn = try XCTUnwrap(times.nextChange(after: night, calendar: calendar))
+            XCTAssertEqual(calendar.component(.hour, from: dawn), 6)
+            let dusk = try XCTUnwrap(times.nextChange(after: dawn, calendar: calendar))
+            XCTAssertEqual(calendar.component(.hour, from: dusk), 18)
+            XCTAssertEqual(calendar.component(.day, from: dusk), day)
+            let tomorrow = try XCTUnwrap(times.nextChange(after: dusk, calendar: calendar))
+            XCTAssertEqual(calendar.component(.day, from: tomorrow), day + 1)
+            XCTAssertEqual(calendar.component(.hour, from: tomorrow), 6)
+        }
+    }
+
     func testDefaultOrderKeepsSearchOutsideBusinessTabs() {
         XCTAssertEqual(PanelPreferences().order,
                        [.inspiration, .inspirationLibrary, .clipboard, .prompts, .fileShelf, .chat])

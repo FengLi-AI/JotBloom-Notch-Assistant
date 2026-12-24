@@ -4,6 +4,60 @@ import XCTest
 
 @MainActor
 final class InspirationLibraryViewModelTests: XCTestCase {
+    func testDocumentHeadingIsEditedOnceAndViewingDoesNotChangeRawText() async throws {
+        let text = "听海🌊\r\n\r\n  留下一段现场声音  \n"
+        let context = makeContext(items: [inspiration(id: 1, title: "听海🌊", body: text)])
+        let model = context.viewModel
+        model.start()
+        try await waitUntil { model.isReady }
+        model.openSelected()
+        try await waitUntil { model.detailFocusRequest == 1 }
+        XCTAssertTrue(model.titleFollowsFirstLine)
+        XCTAssertEqual(model.completeDocument, text)
+        model.editDocument(text)
+        XCTAssertFalse(model.hasPendingSave)
+        XCTAssertTrue(context.store.textUpdates.isEmpty)
+        let revision = "海边🌊\r\n\r\n  留下一段现场声音  \n"
+        model.editDocument(revision)
+        model.commandSave()
+        try await waitUntil { !model.hasPendingSave }
+        XCTAssertEqual(context.store.item(id: 1)?.title, "海边🌊")
+        XCTAssertEqual(context.store.item(id: 1)?.body, revision)
+        XCTAssertEqual(context.store.textUpdates.count, 1)
+        model.editIndependentTitle("出门采风")
+        model.editDocument(revision + "录音笔")
+        model.commandSave()
+        try await waitUntil { !model.hasPendingSave }
+        XCTAssertFalse(model.titleFollowsFirstLine)
+        XCTAssertEqual(model.completeDocument, "出门采风\n" + revision + "录音笔")
+        XCTAssertEqual(context.store.item(id: 1)?.title, "出门采风")
+        XCTAssertEqual(context.store.item(id: 1)?.body, revision + "录音笔")
+        model.editIndependentTitle("海边🌊")
+        XCTAssertEqual(model.completeDocument, revision + "录音笔", "Do not repeat a custom title matching the first line.")
+        model.commandSave()
+        try await waitUntil { !model.hasPendingSave }
+    }
+
+    func testDocumentPreservesIndependentAndLongTitles() async throws {
+        let body = String(repeating: "🌊", count: 45)
+        let context = makeContext(items: [inspiration(id: 1, title: String(body.prefix(30)), body: body)])
+        let model = context.viewModel
+        model.start()
+        try await waitUntil { model.isReady }
+        model.openSelected()
+        try await waitUntil { model.detailFocusRequest == 1 }
+        XCTAssertEqual(model.completeDocument, body)
+        model.editDocument("一" + body)
+        XCTAssertEqual(model.detailTitle.count, 30)
+        XCTAssertEqual(model.completeDocument, "一" + body)
+        model.editIndependentTitle("另外的标题")
+        model.editDocument(body)
+        XCTAssertEqual(model.detailTitle, "另外的标题")
+        XCTAssertEqual(model.completeDocument, "另外的标题\n" + body)
+        model.commandSave()
+        try await waitUntil { !model.hasPendingSave }
+    }
+
     func testAutoSaveStatusPersistsAndAIErrorDoesNotMeanLocalFailure() async throws {
         let context = makeContext(items: [inspiration(id: 1)], debounceNanoseconds: 20_000_000)
         context.viewModel.start(); try await waitUntil { context.viewModel.isReady }

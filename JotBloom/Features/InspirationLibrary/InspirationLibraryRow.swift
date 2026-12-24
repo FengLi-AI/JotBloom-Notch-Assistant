@@ -14,6 +14,8 @@ struct InspirationLibraryRow: View {
 
     var rowHeight: CGFloat = 60
     var compact = true
+    var previewing = false
+    @Environment(\.isStudio) private var studio
 
     @Environment(\.bloomExpanded) private var expanded
     @Environment(\.bloomReduceMotion) private var reduceMotion
@@ -23,35 +25,43 @@ struct InspirationLibraryRow: View {
         ZStack(alignment: .trailing) {
             Button {
                 onSelect()
-                onOpen()
+                if !previewing || isSelected { onOpen() }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: studio ? 6 : 8) {
                     if let drag, let onMove { BloomDragHandle(id: inspiration.id, drag: drag, move: onMove) }
+                    if studio && !previewing {
+                        StudioGlyph(inspiration.category.studioSymbol, 15)
+                            .foregroundStyle(isSelected || isHovering ? StudioPalette.signal : StudioPalette.secondary)
+                            .frame(width: 24)
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Text(displayTitle)
-                                .font(BloomTypography.font(13, role: .label))
+                                .font(BloomTypography.font(studio && !previewing ? 14 : 13, role: .label))
                                 .foregroundColor(titleColor).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Text(BloomListLayout.time(inspiration.createdAtUTCms))
-                                .font(BloomTypography.font(10)).foregroundStyle(BloomTheme.muted)
+                                .font(BloomTypography.font(studio ? 11.5 : 10)).foregroundStyle(studio ? StudioPalette.tertiary : BloomTheme.muted)
                                 .fixedSize().help(SavedTime.text(inspiration.createdAtUTCms))
                         }
                         if !summary.isEmpty {
-                            Text(summary).font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
+                            Text(summary).font(BloomTypography.font(studio ? 12 : 11)).foregroundStyle(studio ? StudioPalette.secondary : BloomTheme.muted)
                                 .lineLimit(compact ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                    .contentShape(Rectangle())
+                    .modifier(StudioHandoff(text: inspiration.body, symbol: inspiration.category.studioSymbol))
                 }
-                .padding(.leading, 10)
+                .padding(.leading, studio ? 3 : 10)
                 .padding(.trailing, 40)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(BloomLibraryPressStyle())
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .help(inspiration.title.isEmpty ? "无标题" : inspiration.title)
+            .help(studio ? "点按打开，拖出正文到其他应用" : (inspiration.title.isEmpty ? "无标题" : inspiration.title))
             .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint(previewing && !isSelected ? "预览灵感" : "打开灵感")
             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
 
             BloomRowMenu(title: "灵感的更多操作") {
@@ -63,7 +73,7 @@ struct InspirationLibraryRow: View {
             .padding(.trailing, 6)
         }
         .frame(height: rowHeight)
-        .modifier(BloomLibraryCard(selected: isSelected, hovered: isHovering, selectionStyle: .interaction))
+        .modifier(BloomLibraryCard(selected: isSelected, hovered: isHovering, selectionStyle: previewing ? .persistent : .interaction, simple: studio && !previewing))
         .bloomMeasure("libraryCard.\(inspiration.id)")
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
@@ -89,6 +99,7 @@ struct InspirationLibraryRow: View {
     }
 
     private var titleColor: Color {
+        if studio { return inspiration.title.isEmpty ? StudioPalette.tertiary : StudioPalette.text }
         if isSelected {
             return BloomTheme.text
         }
