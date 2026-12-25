@@ -1,74 +1,270 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>萌生 JotBloom — 屏幕顶部的个人助手</title><meta name="description" content="住在 Mac 屏幕顶部的免费开源个人助手。交办任务、确认计划、跟进进度，需要时派给本机 Codex，重要问题再请你决定。也能记录灵感、回看剪贴板、复用提示词和暂存文件。"><link rel="stylesheet" href="lightfield.css?v=1.3.0-web1"><script src="lightfield.js?v=1.3.0-web1" defer></script><script src="navigation.js?v=1.0.5-web5" defer></script></head>
-<body>
-  <div class="lightfield" aria-hidden="true"><div class="field-sweep"></div><div class="field-ribbon"></div><div class="field-shade"></div><div class="grain"></div></div>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#050609">
+  <meta name="color-scheme" content="dark light">
+  <title>萌生 JotBloom · 住在 Mac 屏幕顶部的个人助手</title>
+  <meta name="description" content="点按刘海随手记下灵感，拖入文件和文字，让助手接着做。还有剪贴板、提示词、镜子和后台任务提醒。免费、MIT 开源，支持 Apple Silicon 与 Intel Mac。">
+  <link rel="canonical" href="https://fengli-ai.github.io/JotBloom-Notch-Assistant/">
+  <meta property="og:title" content="萌生 JotBloom · 给闪过的想法，一点空间。">
+  <meta property="og:description" content="住在 Mac 屏幕顶部的个人助手。试试点按和下拉刘海。">
+  <meta property="og:image" content="https://fengli-ai.github.io/JotBloom-Notch-Assistant/assets/1.3.0/cover.png">
+  <link rel="icon" type="image/svg+xml" href="assets/1.3.0/bloom.svg">
+  <link rel="preload" href="assets/1.3.0/dark-quick.png" as="image">
+  <link rel="preload" href="assets/1.3.0/tide.webp" as="image">
+  <link rel="stylesheet" href="studio.css?v=130.2">
+  <script defer src="studio.js?v=130.2"></script>
+</head>
+<body id="top">
+  <svg aria-hidden="true" class="defs" xmlns="http://www.w3.org/2000/svg" width="0" height="0">
+    <defs>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M9 6.8v10.4L17.5 12Z"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-go" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+      <symbol id="i-top" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
+      <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M14 4H7a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-7M10 14l.7-3.2L19 2.5 21.5 5l-8.3 8.3Z"/></symbol>
+      <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1zM8 12h8m-8 4h5"/></symbol>
+      <symbol id="i-shelf" viewBox="0 0 24 24"><path d="M3 11l3-6h12l3 6v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0 0h5a4 4 0 0 0 8 0h5"/></symbol>
+      <symbol id="i-assistant" viewBox="0 0 24 24"><path d="M13 4c.6 6.4 1.6 8.4 8 9-6.4.6-7.4 2.6-8 9-.6-6.4-1.6-8.4-8-9 6.4-.6 7.4-2.6 8-9ZM5 2v6M2 5h6"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5 5"/></symbol>
+      <symbol id="i-upchev" viewBox="0 0 24 24"><path d="m5 15 7-7 7 7"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></symbol>
+      <symbol id="i-theme" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 3v18"/></symbol>
+      <symbol id="i-prompts" viewBox="0 0 24 24"><path d="M10 5Q4 5 4 11h5v-1H4M20 5q-6 0-6 6h5v-1h-5M4 16h16M4 20h12"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 8h16M4 16h16"/></symbol>
+      <symbol id="i-circle" viewBox="0 0 24 24"><path d="M17 9l-6 6-3-3M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0Z"/></symbol>
+      <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9q10-9 20 0M5.3 12.5q6.7-6 13.4 0M9 16q3-2.8 6 0M11.8 19.2h.4"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 8-4 4 4 4m8-8 4 4-4 4M14 4l-4 16"/></symbol>
+      <symbol id="i-battery" viewBox="0 0 24 24"><path d="M3 6.5h15a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2ZM23 10.5v3M4 10h13m-13 2h13m-13 2h13"/></symbol>
+      <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 14v-2a9 9 0 0 1 18 0v2M3 14a2 2 0 0 1 2-2h2v9H5a2 2 0 0 1-2-2Zm18 0a2 2 0 0 0-2-2h-2v9h2a2 2 0 0 0 2-2Z"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 6v6l4 2"/></symbol>
+      <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M12 20Q3 17 4 5q5 0 9 6M11 20Q11 6 20 3q2 13-9 17"/></symbol>
+    </defs>
+  </svg>
   <a class="skip" href="#story">跳到产品介绍</a>
-  <header><a class="wordmark" href="#top">萌生｜JotBloom</a><nav aria-label="主导航"><a href="#product">看看功能</a><a href="companions/">经典版桌宠</a><a href="#before">使用须知</a><a class="github-link" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant" target="_blank" rel="noopener noreferrer">GitHub ↗</a></nav></header>
+  <header class="bar">
+    <div class="wrap navigation">
+      <a class="brand" href="#top"><img src="assets/1.3.0/bloom.svg" alt="" width="34" height="33"><strong>萌生</strong><span lang="en">JotBloom</span></a>
+      <nav id="nav" aria-label="主导航">
+        <a href="#product">工作台</a><a href="#activity">刘海联动</a><a href="#before">常见问题</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="github" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant" aria-label="查看 GitHub 开源仓库">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .9a11.4 11.4 0 0 0-3.6 22.2c.6.1.8-.24.8-.55v-2.18c-3.3.7-4-1.37-4-1.37-.54-1.37-1.3-1.73-1.3-1.73-1.07-.74.08-.72.08-.72 1.2.08 1.82 1.23 1.82 1.23 1.06 1.82 2.8 1.3 3.48 1 .1-.78.4-1.3.74-1.6-2.65-.3-5.43-1.3-5.43-5.76 0-1.27.46-2.31 1.23-3.12-.12-.3-.53-1.51.12-3.15 0 0 1-.32 3.27 1.2a11.8 11.8 0 0 1 5.98 0c2.27-1.52 3.27-1.2 3.27-1.2.65 1.64.24 2.85.12 3.15.77.81 1.23 1.85 1.23 3.12 0 4.48-2.8 5.45-5.46 5.75.43.38.81 1.1.81 2.21v3.17c0 .31.21.66.82.54A11.4 11.4 0 0 0 12 .9Z"/></svg><span>GitHub</span>
+        </a>
+        <a class="nav-cta" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/download/v1.3.0/JotBloom-1.3.0-universal.dmg">下载<span> Mac 版</span><svg class="i" aria-hidden="true"><use href="#i-download"/></svg></a>
+        <button type="button" class="menu" aria-controls="nav" aria-expanded="false" aria-label="展开导航"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+    </div>
+  </header>
   <main>
-    <section class="opening" id="top">
-      <a class="scroll-whisper" href="#story"><span>↓</span> 往下看看，想法会去哪里</a>
-      <a class="bloom-toy film-window" href="whale/" aria-label="观看互动短片《一念成鲸》，时长 1 分钟">
-        <div class="toy-float"><div class="toy-tilt">
-          <div class="toy-depth"></div>
-          <div class="toy-face">
-            <div class="film-screen">
-              <img src="assets/whale-window.webp" alt="" width="640" height="400">
-              <video src="assets/whale-window.mp4" aria-hidden="true" tabindex="-1" width="640" height="400" muted loop playsinline disablepictureinpicture disableremoteplayback preload="none"></video>
-              <div class="film-caption">
-                <span class="film-play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.2 4.9C7.2 3.7 8.2 3.1 9.2 3.7L21 10.8Q22.4 12 21 13.2L9.2 20.3C8.2 20.9 7.2 20.3 7.2 19.1Z"/></svg></span>
-                <span class="film-name">一念成鲸</span>
-                <span class="film-length">互动短片<span>01:00</span></span>
+    <section class="opening" id="story" aria-labelledby="headline">
+      <div class="copy wrap">
+        <h1 id="headline">给闪过的想法<span class="comma">，</span><span class="accent">一点空间。</span></h1>
+        <p>住在 Mac 屏幕顶部的个人助手。<span>随手记下，随时找回，把下一步交给 AI。</span></p>
+        <div class="actions">
+          <a class="primary" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/download/v1.3.0/JotBloom-1.3.0-universal.dmg"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>免费下载 Mac 版</a>
+          <a class="play" href="whale/"><span><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></span>观看短片</a>
+        </div>
+        <a class="version" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/tag/v1.3.0">版本 1.3.0　·　macOS 13+　·　MIT 开源 <svg class="i" aria-hidden="true"><use href="#i-up"/></svg></a>
+      </div>
+
+      <div class="demo" id="demo" data-mode="open" data-page="quick">
+        <div class="case">
+          <div class="display">
+            <div class="wallpaper"></div>
+            <div class="mac" aria-hidden="true">
+              <div><img src="assets/1.3.0/bloom.svg" alt="" width="17" height="17"><b>萌生</b><span>文件</span><span>编辑</span><span>显示</span></div>
+              <div><svg class="i" aria-hidden="true"><use href="#i-battery"/></svg><svg class="i" aria-hidden="true"><use href="#i-wifi"/></svg><span><svg class="i" aria-hidden="true"><use href="#i-search"/></svg></span><time>9:41</time></div>
+            </div>
+            <div class="island">
+              <img class="island-mark" src="assets/1.3.0/bloom.svg" width="24" height="24" alt="">
+              <span><svg class="i" aria-hidden="true"><use href="#i-down"/></svg></span>
+            </div>
+            <div class="sheet" id="hero-panel">
+              <img data-screen="quick" class="native" width="1368" height="828" src="assets/1.3.0/dark-quick.png" fetchpriority="high" alt="速记小窗，写下乘末班轮渡的拍摄想法">
+              <button class="fold" aria-label="收起演示面板"></button>
+              <button class="back" aria-label="返回速记"></button>
+              <button class="browse" aria-label="搜索内容与功能"></button>
+            </div>
+            <div class="pull" aria-label="下滑快捷入口" hidden>
+              <button type="button" data-pull="shelf"><svg class="i" aria-hidden="true"><use href="#i-shelf"/></svg>中转站</button><button type="button" data-pull="clipboard"><svg class="i" aria-hidden="true"><use href="#i-clipboard"/></svg>剪贴板</button><button type="button" data-pull="prompts"><svg class="i" aria-hidden="true"><use href="#i-prompts"/></svg>提示词</button>
+            </div>
+            <button id="trigger" class="trigger" aria-describedby="hint" aria-expanded="true" aria-controls="hero-panel" aria-label="点按刘海展开或收起，按住向下拖动选择功能"></button>
+            <div class="desk-bottom">
+              <div class="dock" aria-label="切换刘海演示画面" role="group">
+                <button data-tool="quick" aria-pressed="true" type="button"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>速记</button><button data-tool="clipboard" aria-pressed="false" type="button"><svg class="i" aria-hidden="true"><use href="#i-clipboard"/></svg>剪贴板</button><button data-tool="shelf" aria-pressed="false" type="button"><svg class="i" aria-hidden="true"><use href="#i-shelf"/></svg>中转站</button><button data-tool="assistant" aria-pressed="false" type="button"><svg class="i" aria-hidden="true"><use href="#i-assistant"/></svg>助手</button><button data-tool="search" aria-pressed="false" type="button"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg>搜索</button>
+              </div>
+              <button type="button" class="round mode" data-theme aria-label="切换为浅色界面" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-theme"/></svg></button>
+            </div>
+          </div>
+        </div>
+        <p id="hint"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg> 点按上方刘海收起或展开，按住下拉切换工具</p>
+        <span class="sr" role="status" id="demo-status"></span>
+      </div>
+    </section>
+
+    <section class="work light" id="product" aria-labelledby="workflow-heading">
+      <div class="wrap">
+        <div class="art-heading">
+          <div><span class="label">灵感工作台</span><h2 id="workflow-heading">从一句速记，<br>到一张拍摄清单。</h2></div>
+          <button type="button" class="text-link open-gallery">浏览全部界面 <svg class="i" aria-hidden="true"><use href="#i-go"/></svg></button>
+        </div>
+        <div class="workflow" id="assistant">
+          <div class="steps">
+            <div class="step">
+              <button data-step="library" aria-expanded="true" aria-controls="step-0"><span>01</span>记下一束光<svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+              <div id="step-0" class="step-text"><p>末班轮渡，舷窗上晃动的灯。先记两句，之后随时从灵感库找回来。</p></div>
+            </div>
+            <div class="step">
+              <button data-step="assistant" aria-expanded="false" aria-controls="step-1"><span>02</span>想好三个镜头<svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+              <div id="step-1" class="step-text"><p>在笔记旁点「交给助手」，和它聊聊景别、节奏，或是哪一刻该留白。</p></div>
+            </div>
+            <div class="step">
+              <button data-step="plan" aria-expanded="false" aria-controls="step-2"><span>03</span>挑好要用的资料<svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+              <div id="step-2" class="step-text"><p>把讨论变成任务。先核对拍摄目标、交付内容和可用资料，再决定是否开始。</p></div>
+            </div>
+            <div class="step">
+              <button data-step="tasks" aria-expanded="false" aria-controls="step-3"><span>04</span>回来接着做<svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+              <div id="step-3" class="step-text"><p>要你确认的事和已经完成的事分开显示。点开任务，就能看进度或取回结果。</p></div>
+            </div>
+          </div>
+          <figure class="surface" data-tone="light">
+            <div class="glassbar">
+              <span id="stage-name">灵感库</span>
+              <div class="theme-control" role="group" aria-label="窗口配色">
+                <button data-tone="light" aria-pressed="true">浅色</button><button data-tone="dark" aria-pressed="false">深色</button>
               </div>
             </div>
-            <div class="toy-notch"><i></i></div><div class="toy-sheen"></div><span class="toy-glint"></span>
+            <button type="button" class="work-image open-gallery" aria-label="放大当前界面">
+              <img class="native" data-screen="library" width="1732" height="1210" loading="lazy" src="assets/1.3.0/light-library.png" alt="灵感库中的末班轮渡拍摄笔记">
+              <span class="round"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg></span>
+            </button>
+          </figure>
+        </div>
+        <div class="extra" id="file-shelf">
+         <p>常用资料，随手取用</p>
+         <div class="shortcuts">
+          <button type="button" class="open-gallery" data-start="clipboard"><svg class="i" aria-hidden="true"><use href="#i-clipboard"/></svg>剪贴板<svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button><button type="button" class="open-gallery" data-start="prompts"><svg class="i" aria-hidden="true"><use href="#i-prompts"/></svg>提示词<svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button><button type="button" class="open-gallery" data-start="shelf"><svg class="i" aria-hidden="true"><use href="#i-shelf"/></svg>中转站<svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button><button type="button" class="open-gallery" data-start="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg>全局搜索<svg class="i" aria-hidden="true"><use href="#i-up"/></svg></button>
+         </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="activity" id="activity" aria-labelledby="live-heading">
+      <div class="wrap">
+        <span class="label">刘海联动</span>
+        <h2 id="live-heading">轻轻一动，就知道了。</h2>
+        <div class="notice-options" role="group" aria-label="选择联动示例">
+          <button type="button" data-notice="media" aria-pressed="true">后台播放</button><button type="button" data-notice="codex" aria-pressed="false">Codex</button><button type="button" data-notice="color" aria-pressed="false">复制色值</button><button type="button" data-notice="headphones" aria-pressed="false">蓝牙耳机</button><button type="button" data-notice="reminder" aria-pressed="false">定时提醒</button>
+        </div>
+        <div class="live" data-notice="media">
+          <div class="horizon"></div>
+          <div class="lens" aria-hidden="true">
+            <img width="43" height="42" src="assets/1.3.0/bloom.svg" alt="">
+            <div class="camera"></div>
+            <div class="signal">
+              <div class="wave"><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+              <div class="code"><svg class="i" aria-hidden="true"><use href="#i-code"/></svg><b></b></div>
+              <div class="color"></div>
+              <div class="headphones"><svg class="i" aria-hidden="true"><use href="#i-headphones"/></svg></div>
+              <div class="reminder"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg></div>
+            </div>
           </div>
-        </div></div>
-      </a>
-      <div class="hero-bottom"><div><a class="kicker feature-jump" href="#product" aria-label="萌生，住在屏幕顶部的个人助手，查看产品功能"><span class="spark" aria-hidden="true">✦</span>萌生，住在屏幕顶部的个人助手<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l10 10M4 13h9V4"/></svg></a><h1>给闪过的想法，<br>一点空间。</h1><p class="hero-sub">记下想法，把下一步交给萌生。</p></div><div class="hero-aside"><p>屏幕顶部的个人助手。<br>交办、跟进，重要的事你来定。</p><p class="free-note"><strong>免费使用</strong><span>｜MIT开源</span></p><div class="download-pair" aria-label="下载 Mac 版安装包"><a class="pill" data-download href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/download/v1.3.0/JotBloom-1.3.0-universal.dmg">下载 Mac 1.3.0 <span aria-hidden="true">↗</span></a></div><p class="history-download"><a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases" target="_blank" rel="noopener noreferrer">历史版本与更新记录 ↗</a></p><small>Mac 1.3.0 正式版 · macOS 13+ · Apple Silicon / Intel</small></div></div>
-    </section>
-
-    <section class="story" id="story" aria-labelledby="story-title">
-      <div class="story-layout">
-        <div class="story-heading reveal"><p class="kicker">从想法，到下一步</p><h2 id="story-title">有些事，<br>说出来，<br><span>就能往前一步。</span></h2></div>
-        <div class="story-copy reveal"><p class="story-lead">整理这周的灵感，<br>把资料变成一份提纲，<br>做一个能打开的作品页。</p><p>把目标告诉萌生。先一起确认计划和资料范围，再由助手推进；需要 Codex 时，萌生负责派活、监督和提醒。</p><p class="story-return">不用盯着每一步。重要的问题，再由你决定。</p></div>
+          <div class="notice-copy" aria-live="polite">
+             <div data-content="media"><h3>点按音波，回到播放器。</h3><p>播放器退到后台时，刘海右侧的音波轻轻跳动。回到播放器或全屏观看时，它会自动让开。需要 macOS 14.2 或更新版本。</p></div><div data-content="codex" hidden><h3>代码跑完，再看一眼。</h3><p>让本机 Codex 在后台工作。它完成任务时，萌生会在屏幕顶部提醒你，无需反复切换窗口。</p></div><div data-content="color" hidden><h3>刚才的蓝，没复制错。</h3><p>复制色值时看一眼颜色，核对完继续画。可在「提醒与联动」中单独打开。</p></div><div data-content="headphones" hidden><h3>耳机连上，看得见。</h3><p>蓝牙音频设备连接时，顶部会短暂给出提示。无需打开声音设置反复确认。</p></div><div data-content="reminder" hidden><h3>别忘了最后一班船。</h3><p>定好出发时间，到点从屏幕顶部提醒。萌生退出期间错过的提醒，会在下次打开后汇总。</p></div>
+          </div>
+        </div>
+        <p class="footnote">联动效果演示，实际提示可在「设置 → 提醒与联动」中按需开启。</p>
       </div>
     </section>
 
-    <section class="product" id="product"><div class="section-title reveal"><p class="kicker">小小的入口，装下日常</p><h2>从记下来，<br>到真正用起来。</h2></div>
-      <div class="feature-caption"><h3 id="feature-heading">有事交给萌生，先聊清楚。</h3><p id="feature-description">讨论想法，也能直接交办。确认目标和资料范围后，助手继续推进，你随时可以补充要求。</p></div>
-      <div class="product-tabs" role="tablist" aria-label="产品功能"><button role="tab" aria-selected="true" aria-controls="feature-panel" id="tab-assistant" data-feature="assistant" tabindex="0">助手</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-plan" data-feature="plan" tabindex="-1">确认计划</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-tasks" data-feature="tasks" tabindex="-1">任务与提醒</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-capture" data-feature="capture" tabindex="-1">记录灵感</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-clipboard" data-feature="clipboard" tabindex="-1">剪贴板</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-prompts" data-feature="prompts" tabindex="-1">提示词</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-library" data-feature="library" tabindex="-1">灵感库</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-search" data-feature="search" tabindex="-1">搜索</button><button role="tab" aria-selected="false" aria-controls="feature-panel" id="tab-extensions" data-feature="extensions" tabindex="-1">联动</button></div>
-      <div class="feature-panel" id="feature-panel" role="tabpanel" aria-labelledby="tab-assistant"><div class="stage"><div class="stage-bar"><span>萌生 / JotBloom <span id="feature-label">助手</span></span><div class="preview-theme" role="group" aria-label="产品截图配色"><button type="button" data-preview-theme="dark" aria-pressed="true">深色</button><button type="button" data-preview-theme="light" aria-pressed="false">浅色</button></div></div><button class="screenshot-button" aria-label="放大产品截图"><img id="feature-image" src="assets/1.2.1/dark-assistant.png" alt="萌生 Mac 助手原生界面，演示数据" width="1732" height="1210"></button><div class="stage-floor" aria-hidden="true"></div></div><div class="stage-caption"><span>Mac 原生界面 · 演示数据</span><button class="text-link" id="zoom">放大看看 ↗</button></div></div>
-    </section>
-
-    <section class="more" id="assistant"><div class="section-title reveal"><p class="kicker">Mac 1.3.0 · 助手</p><h2>有事交给萌生。<br>你来决定重要的事。</h2></div><div class="three-notes"><article class="reveal"><span class="note-symbol">01</span><h3>说清楚，再开始。</h3><p>用一句话或拖入资料交办。先看计划、调整范围，点开始后由助手推进；明确时间的提醒可以直接设好并撤销。</p></article><article class="reveal"><span class="note-symbol">02</span><h3>能整理，也能派活。</h3><p>整理允许使用的资料、生成内容；需要运行命令或修改项目时，交给本机 Codex。任务进度轻量呈现，重要问题再请你决定。</p></article><article class="reveal"><span class="note-symbol">03</span><h3>结果和提醒，都找得到。</h3><p>任务列表里看进度、补要求、打开文件；文本结果可复制或存入灵感库。无刘海 Mac 也能用菜单栏、快捷键和助手岛。</p></article></div></section>
-
-    <section class="companion-feature" id="companions"><div class="section-title reveal"><p class="kicker">经典版专属 · 六位小伙伴</p><h2>刘海旁，<br>有个小伙伴在等你。</h2></div><div class="companion-lineup" id="companion-lineup" aria-label="垂垂、云团、嘟角、墨墨、栗栗、暮暮"></div><p class="companion-summary">选一个喜欢的角色，让它在刘海旁陪你。<br>新版保留拖入收录和 Codex 后台提醒，完成时在屏幕顶部提示。</p><a class="pill" href="companions/">先在网页上玩一会儿 ↗</a><p class="companion-platform">在「设置 → 通用 → 界面版本」切换到经典版。桌宠需要内置刘海屏。</p></section>
-
-    <section class="more"><div class="section-title reveal"><p class="kicker">还有一点，想让你知道</p><h2>想法留在本机。<br>习惯，由你决定。</h2></div><div class="three-notes"><article class="reveal"><span class="note-symbol">⌕</span><h3>记得一点，也能找回。</h3><p>一起搜索灵感、剪贴板和提示词，也能直接打开工具和设置。</p></article><article class="reveal"><span class="note-symbol">⌘</span><h3>用起来，要合你的习惯。</h3><p>选择新版或经典版，设置默认入口和唤起快捷键。剪贴板监听也能随时关闭。</p></article><article class="reveal"><span class="note-symbol">↗</span><h3>AI，用你自己的。</h3><p>接入兼容接口和 API Key，继续讨论想法。系统提示词可自行修改。</p></article></div></section>
-
-    <section class="shelf-feature" id="file-shelf" aria-labelledby="shelf-title">
-      <div class="section-title reveal"><p class="kicker">文件中转站</p><h2 id="shelf-title">文件先放这里。<br>需要时，再拖走。</h2><p class="shelf-intro">从找文件，到发文件，少切换几次窗口。<br>拖进刘海暂存，需要时再拖到聊天或上传区域。</p></div>
-      <figure class="shelf-figure reveal"><button class="shelf-preview" aria-label="放大中转站原生界面截图"><img src="assets/1.2.1/dark-shelf.png" alt="萌生中转站里的文档、图片与筛选入口" width="1732" height="1210" loading="lazy"></button><figcaption><span>Mac 原生界面 · 演示文件</span><span>点击图片放大 ↗</span></figcaption></figure>
-      <ol class="shelf-steps"><li class="reveal"><span class="step-index">01 / 放下</span><h3>拖进刘海，松手收录。</h3><p>左右移动，选中「加入中转站」再松手。收好后，刘海两侧会给你反馈。</p></li><li class="reveal"><span class="step-index">02 / 找到</span><h3>按类型找，按时间筛。</h3><p>图片、文档、文件夹分开看；拖动排个顺序，常用文件放前面。</p></li><li class="reveal"><span class="step-index">03 / 使用</span><h3>拖到目标应用，继续用。</h3><p>上传附件或发送文件时，从中转站拖出，交给支持拖放的应用。</p></li></ol>
-      <p class="shelf-note">只保存原文件引用，不复制文件；移除或清空，不删除源文件。<br>刘海收录需要带内置刘海屏的 Mac，也可直接拖入已打开的中转站。</p>
-    </section>
-
-    <section class="shortcut"><p class="kicker reveal">One little shortcut.</p><h2 class="reveal">想法来了。<br>叫一声萌生。</h2><div class="keys reveal" aria-label="Mac 默认唤起快捷键 Option 加空格"><kbd><span>⌥</span><small>option</small></kbd><b>+</b><kbd class="space-key"><span>space</span><small>随时呼出</small></kbd></div><p class="shortcut-note">默认 ⌥ Space，可在设置中更改。</p><div class="download-pair" aria-label="下载 Mac 版安装包"><a class="pill" data-download href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/download/v1.3.0/JotBloom-1.3.0-universal.dmg">下载 Mac 1.3.0 <span aria-hidden="true">↗</span></a></div></section>
-
-    <section class="before" id="before"><div class="before-heading"><p class="kicker">开始之前</p><h2>说清楚，<br>再开始。</h2><p>免费使用 · MIT 开源。<br>下载前，花一点时间看看这些说明。</p></div><div class="questions"><details name="questions" open><summary>支持什么系统？</summary><div><p>支持 macOS 13 及以上，安装包包含 Apple Silicon 与 Intel 架构。</p><p>点击内置屏真实刘海，或通过快捷键、菜单栏入口呼出。无刘海 Mac 可通过菜单栏、快捷键和悬浮助手岛交办与接收提醒。按住刘海下滑可直达三个常用工具，入口可在「设置 → 通用」里调整。新版可在「设置 → 提醒与联动」开启 Codex 完成、蓝牙音频和导出文件提示。后台播放提示需要 macOS 14.2 或更新版本。经典版桌宠和直接拖入刘海需要内置刘海屏。</p></div></details><details name="questions"><summary>不接入 AI，可以用吗？</summary><div><p>可以。记录灵感、剪贴板历史、提示词管理、文件中转站、搜索和镜子可独立使用。本机 Codex 完成提醒和经典版小伙伴也无需在萌生配置 AI。自动命名、AI 对话和助手理解交办需要你自己的接口和 API Key，服务商可能收费；派给 Codex 还需本机安装并登录 Codex。提醒只在萌生运行时工作。</p></div></details><details name="questions"><summary>怎样打开镜子？</summary><div><p>点左上角工具菜单，选择「镜子」。小窗快速整理仪容，拉开大窗练习面对镜头。摄像头用于取景，点录像才保存画面。有声录像还需允许使用麦克风。</p></div></details><details name="questions"><summary>数据和密钥会存在哪里？</summary><div><p>新用户首次启动先选择数据保存位置；已有用户保留原位置，可在设置中迁移。镜子录像单独保存在本机，可以在「镜子 → 历史」查看或导出。API Key 存入系统钥匙串。填写 AI 接口期间暂停记录剪贴板，切出后 10 分钟内可接着填。助手会把消息、必要上下文、确认的目标及允许使用的资料发给你配置的模型；派给 Codex 时发送任务说明和允许的库资料正文，文件只传路径。轻量监督还会使用 Codex 的部分阶段汇报；助手不读取剪贴板历史。请留意敏感信息，详见 <a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/blob/main/release/PRIVACY.md">数据与 AI 说明</a>。</p></div></details><details name="questions"><summary>下载安装需要注意什么？</summary><div><p>请从本项目 GitHub Releases 下载 Mac 安装包。打开 DMG 后，将萌生拖入“应用程序”。首次安装时，按提示选择数据保存位置。已有资料的用户升级时会沿用原位置。从 1.3.0 起，默认每天检查一次更新。确认下载后，萌生会校验并打开安装包。可在「设置 → 关于」关闭每日检查。</p><p>安装包尚未经过 Apple 公证，系统可能提示核实来源。请按系统指引操作。</p><p>升级前请退出萌生，备份完整数据文件夹。从 1.2.x 升级到 1.3.0 无需升级数据库。从 1.1 系列或更早版本升级会更新数据库，降回旧版时请使用升级前的备份。要使用小伙伴，可在「设置 → 通用 → 界面版本」选择「经典版」。</p><p><a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/tag/v1.3.0" target="_blank" rel="noopener noreferrer">查看版本与 SHA-256 校验值 ↗</a></p></div></details></div></section>
-
-    <footer>
-      <div class="footer-intro"><a class="wordmark" href="#top">萌生｜JotBloom</a><h2>一起把它，做得更顺手。</h2><p>遇到 Bug，或有什么好建议，欢迎发邮件或私信我。</p></div>
-      <div class="contact">
-        <div><span>开发者</span><p>李烽立｜Li Fengli</p></div>
-        <div><span>邮件</span><p><a href="mailto:qq204407676@gmail.com">qq204407676@gmail.com</a></p></div>
-        <div><span>直接联系</span><p>微信：feNgL1999_<br><a href="tel:+8618580676433">电话：+86 18580676433</a></p></div>
-        <div><span>社交平台</span><p><a href="https://www.xiaohongshu.com/user/profile/69b6dd97000000003303a64d" target="_blank" rel="noopener noreferrer">小红书：FengLiAi ↗</a><br>抖音号：feNgL3<br><small>在抖音搜索账号即可找到我</small></p></div>
+    <section class="mirror light" id="mirror" aria-labelledby="mirror-heading">
+      <div class="wrap">
+        <div class="mirror-copy">
+          <span class="label">镜子</span>
+          <h2 id="mirror-heading">开会前，<br>先看一眼自己。</h2>
+          <p>在萌生左上角的工具菜单打开镜子。小窗整理仪容，大窗练一遍开场。录下的片段可以回看、导出，也能随时删除。</p>
+          <button class="text-link open-gallery" data-start="mirror">查看大窗取景 <svg class="i" aria-hidden="true"><use href="#i-go"/></svg></button>
+        </div>
+        <button class="mirror-shot open-gallery" data-start="mirror" aria-label="放大镜子界面，取景为模拟画面">
+          <img src="assets/1.3.0/dark-pocket.webp" loading="lazy" width="1368" height="828" alt="1.3.0 镜子小窗，取景人物由 AI 生成">
+          <span>AI 人物模拟取景 · 网页不会调用相机</span>
+        </button>
       </div>
-      <div class="footer-bottom"><span>留住想法，不打断当下。</span><a class="text-link" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant" target="_blank" rel="noopener noreferrer">GitHub ↗</a><a href="#top">回到顶部 ↑</a></div>
-    </footer>
+    </section>
+
+    <section class="faq light" id="before" aria-labelledby="faq-heading">
+      <div class="wrap">
+        <h2 id="faq-heading">常见问题</h2>
+        <div class="questions">
+          <details name="help"><summary>没有刘海的 Mac 也能用吗？<svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary><p>可以。在菜单栏点萌生，或按 <kbd>⌥ Space</kbd> 打开。默认首页、快捷键和下滑入口可以在「设置 → 通用」修改。直接拖入刘海需要带物理刘海的内置屏幕。</p></details>
+          <details name="help"><summary>免费吗？不开启 AI 能用什么？<svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary><p>萌生免费，源码以 MIT 协议开放。速记、灵感库、剪贴板、提示词、中转站、搜索和镜子都可独立使用。AI 功能由你配置的模型服务提供，服务商可能收取费用。使用本机 Codex 需要另行安装并配置。</p></details>
+          <details name="help"><summary>数据存在哪里？哪些内容会发给模型？<svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary><p>笔记、剪贴板历史和对话保存在本机。配置模型时暂时停止记录剪贴板，切到别处复制资料后，10 分钟内回到面板可继续填写。助手会发送消息、必要上下文和你允许的资料。交给 Codex 时会传递任务说明、选定的库资料正文及文件路径。<a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/blob/main/release/PRIVACY.md">查看数据与 AI 说明 ↗</a></p></details>
+          <details name="help"><summary>提醒、相机和麦克风都可以关闭吗？<svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary><p>可以。在「设置 → 提醒与联动」选择提示类型。后台播放只识别输出声音的应用，不采集声音。镜子在使用时申请相机权限，只有录制有声视频才需要麦克风。录像保存在本机，迁移资料库时请单独备份。</p></details>
+          <details name="help"><summary>如何安装或升级？<svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary><p>需要 macOS 13 或更高版本。打开 DMG，把萌生拖到“应用程序”。升级前请退出旧版并备份数据。从 1.2.x 升级会沿用原数据库结构。安装包使用本地签名，未经 Apple 公证，请核实来源和校验值。从 1.3.0 起默认每天检查更新，可在「设置 → 关于」关闭。<a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/blob/main/release/INSTALL.md">安装与升级说明 ↗</a></p></details>
+          <details name="help"><summary>还能切回经典版吗？<svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></summary><p>在「设置 → 通用 → 界面版本」切换即可。经典版保留了六位小伙伴，桌宠需要带刘海的内置屏幕。<a href="companions/">体验经典版小伙伴 ↗</a></p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="outro">
+      <div class="wrap">
+        <img src="assets/1.3.0/bloom.svg" width="70" height="68" alt="">
+        <h2>下一次灵感来时。</h2>
+        <a class="primary" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/download/v1.3.0/JotBloom-1.3.0-universal.dmg"><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>下载萌生 1.3.0</a>
+        <p>macOS 13 及以上　·　Apple Silicon 和 Intel</p>
+        <a class="more-versions" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases">查看历史版本与更新记录 <svg class="i" aria-hidden="true"><use href="#i-up"/></svg></a>
+      </div>
+    </section>
   </main>
-  <dialog class="message-dialog" aria-labelledby="message-title"><button class="close" aria-label="关闭说明">×</button><p class="kicker">谢谢你，给萌生一点支持</p><h2 id="message-title">喜欢萌生的话，帮我点颗 Star 吧。</h2><p id="message-body">已发起下载。家人们，如果这个小工具对你有帮助，欢迎去 GitHub 点点 Star。遇到 Bug 或有好建议，也欢迎告诉我！<br>不用点星也能正常下载；若浏览器未开始下载，可以从版本页面重试。</p><div class="download-thanks-actions"><a class="pill" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant" target="_blank" rel="noopener noreferrer">去 GitHub 点 Star ↗</a><button class="text-link close-message">先体验一下</button></div><a class="download-fallback" href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/tag/v1.3.0" target="_blank" rel="noopener noreferrer">没开始下载？打开版本页面 ↗</a></dialog>
-  <dialog class="image-dialog" aria-label="产品截图大图"><button class="close" aria-label="关闭大图">×</button><img alt=""><p>原生界面截图 · 演示数据</p></dialog>
-<script src="companions/companion-engine.js?v=1.0.5"></script><script src="companions/native-renderer.js?v=1.0.5"></script><script src="companions/lineup.js?v=1.0.5-web6"></script></body></html>
+  <footer>
+    <div class="wrap">
+      <a href="#top" class="brand"><img src="assets/1.3.0/bloom.svg" alt="" width="34" height="33"><strong>萌生</strong><span lang="en">JotBloom</span></a>
+      <div class="links">
+        <a href="whale/">一念成鲸</a>
+        <a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/blob/main/release/PRIVACY.md">数据与 AI</a>
+        <a href="https://github.com/FengLi-AI/JotBloom-Notch-Assistant/issues">反馈问题</a>
+        <button type="button" id="contact">联系开发者</button>
+        <a href="#top" class="to-top" aria-label="回到顶部"><svg class="i" aria-hidden="true"><use href="#i-top"/></svg></a>
+      </div>
+    </div>
+  </footer>
+  <dialog id="gallery" aria-label="萌生 1.3.0 原生界面，内容为演示数据">
+    <div class="g-head">
+      <div><strong id="g-name">灵感库</strong><small id="g-index"></small></div>
+      <div class="theme-control" role="group" aria-label="预览配色">
+        <button data-tone="light" aria-pressed="true">浅色</button><button data-tone="dark" aria-pressed="false">深色</button>
+      </div>
+      <button class="round" data-close aria-label="关闭预览"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="g-body">
+      <button data-delta="-1" class="round" aria-label="上一张"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
+      <div class="g-content">
+        <div class="g-scroll"><button class="g-zoom" aria-label="放大细节" aria-pressed="false"><img class="native" alt=""></button></div>
+        <p id="g-sub" aria-live="polite"></p>
+      </div>
+      <button data-delta="1" class="round" aria-label="下一张"><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+    </div>
+    <div class="g-nav" role="group" aria-label="按功能查看"></div>
+  </dialog>
+  <dialog id="person" aria-labelledby="person-title">
+    <button class="round" data-close aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <h2 id="person-title">联系开发者</h2>
+    <p>李烽立　Li Fengli</p>
+    <a href="mailto:qq204407676@gmail.com">qq204407676@gmail.com <svg class="i" aria-hidden="true"><use href="#i-up"/></svg></a>
+    <p>微信　feNgL1999_</p>
+    <a href="tel:+8618580676433">电话　+86 18580676433 <svg class="i" aria-hidden="true"><use href="#i-up"/></svg></a>
+    <a href="https://www.xiaohongshu.com/user/profile/69b6dd97000000003303a64d">小红书　FengLiAi <svg class="i" aria-hidden="true"><use href="#i-up"/></svg></a>
+    <p>抖音　feNgL3</p>
+  </dialog>
+</body>
+</html>

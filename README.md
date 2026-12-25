@@ -6,34 +6,51 @@
 
 [下载 Mac 版](https://github.com/FengLi-AI/JotBloom-Notch-Assistant/releases/latest) · [安装与升级](release/INSTALL.md) · [访问官网](https://fengli-ai.github.io/JotBloom-Notch-Assistant/)
 
-![萌生 1.3.0 新版工作区，搜索与常用入口](site/assets/1.3.0/dark-search.png)
+[![萌生 1.3.0，点按刘海打开速记](site/assets/1.3.0/cover.png)](https://fengli-ai.github.io/JotBloom-Notch-Assistant/)
+
+[在网页上试试点按、下拉和刘海联动](https://fengli-ai.github.io/JotBloom-Notch-Assistant/#demo) · [1.3.0 更新说明](release/v1.3.0.md)
 
 **Mac 1.3.0** 默认打开新版速记。点按刘海展开或收起，按住下滑可直达三个常用工具。可以在「设置 → 通用」换首页和自定义下滑入口。右上角的向上箭头可以把工作区暂时停靠在顶部。没有刘海时可从菜单栏和快捷键进入。
 
-<details><summary>查看浅色速记和深色灵感库</summary>
+<details><summary>浏览 1.3.0 的速记、灵感库与常用工具</summary>
 
-![浅色速记](site/assets/1.2.1/light-inspiration.png)
-![深色灵感库](site/assets/1.2.1/dark-library.png)
+| 随手写两句 | 回到灵感库 |
+| --- | --- |
+| ![浅色速记](site/assets/1.3.0/light-inspiration.png) | ![深色灵感库](site/assets/1.3.0/dark-library.png) |
+| **回看剪贴板** | **文件中转站** |
+| ![深色剪贴板](site/assets/1.3.0/dark-clipboard.png) | ![浅色中转站](site/assets/1.3.0/light-shelf.png) |
+| **复用提示词** | **搜索内容、功能和设置** |
+| ![浅色提示词库](site/assets/1.3.0/light-prompts.png) | ![深色搜索](site/assets/1.3.0/dark-search.png) |
 
-以上均为 Mac 原生窗口，使用演示资料。
+以上是 Mac 原生界面，使用演示资料。点图可查看原尺寸。
 
 </details>
 
 ## 能做什么
 
 - **镜子**　点左上角工具菜单打开镜子。小窗取景，大窗保持完整画幅。可选有声或静音录像，在历史中回看、导出或删除。录像单独保存在这台 Mac 上，不会随资料库迁移。
+<details><summary>查看镜子的小窗和大窗</summary>
+
+| 小窗取景 | 大窗取景 |
+| --- | --- |
+| ![萌生 1.3.0，镜子小窗](site/assets/1.3.0/dark-pocket.webp) | ![萌生 1.3.0，镜子大窗](site/assets/1.3.0/light-mirror.webp) |
+
+镜子使用原生界面，取景人物由 AI 生成。
+
+</details>
+
 - **把事情交给助手**：聊天、办事和记录共用一个入口；用一句话或拖入资料交办，确认计划后整理文件、生成内容、设置提醒。需要运行命令或修改项目时交给本机 Codex，萌生跟进进度，遇到重要问题再请你决定。
 - **任务与提醒**：在任务列表查看进度、补充要求、打开结果；文本结果可以复制或存入灵感库。无刘海 Mac 也可通过菜单栏、快捷键和助手岛使用；提醒只在萌生运行时工作，重开后汇总错过的提醒。
 
-<details><summary>查看 1.1.0 计划确认与任务列表的示例</summary>
+<details><summary>看一次对话怎样变成拍摄清单</summary>
 
-先看懂目标和完成标准，选好允许使用的资料，再点“开始”。
+从「蓝调时刻的末班轮渡」这条灵感开始，和助手商量三个镜头。
 
-![萌生 Mac 1.1.0 计划确认](site/assets/1.1.0/dark-plan.png)
+![萌生 1.3.0，和助手讨论轮渡短片](site/assets/1.3.0/dark-assistant.png)
 
-需要处理的事、已安排的提醒，在任务列表里集中查看。
-
-![萌生 Mac 1.1.0 任务列表](site/assets/1.1.0/dark-tasks.png)
+| 先确认拍摄目标和资料范围 | 到任务列表跟进进度 |
+| --- | --- |
+| ![萌生 1.3.0，确认拍摄清单](site/assets/1.3.0/light-plan.png) | ![萌生 1.3.0，任务与提醒](site/assets/1.3.0/dark-tasks.png) |
 
 </details>
 
@@ -78,13 +95,13 @@
 
 ![萌生 1.3.0 提醒与联动设置](site/assets/1.3.0/light-extensions.png)
 
-## 经典版的六位小伙伴
+<details><summary>经典版的六位小伙伴</summary>
 
 在「设置 → 通用 → 界面版本」选择经典版，再打开「设置 → 小伙伴」。垂垂、云团、嘟角、墨墨、栗栗和暮暮都保留原来的动作，可以常驻，也可以偶尔出现。经典版的桌宠和纸条提醒需要带内置刘海屏的 Mac。
 
 [在网页上选角色、看动作、体验收录和纸条提醒](https://fengli-ai.github.io/JotBloom-Notch-Assistant/companions/)。网页暂存仅限当前页面，刷新后清空，不连接本机 Codex。全部源码与原创角色按 MIT 开源，可仅克隆本仓库独立构建。
 
-![Mac 1.1.0 六位小伙伴设置](site/assets/1.1.0/dark-companions.png)
+</details>
 
 开发与构建边界见 [仓库边界与协作](docs/REPOSITORY_BOUNDARIES.md)。
 
