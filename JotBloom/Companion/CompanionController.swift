@@ -40,9 +40,7 @@ final class JotBloomCompanionExtension: NSObject, ApplicationExtending {
 @MainActor
 final class CompanionController: NSObject, ObservableObject {
     static let characters = [("chuichui", "垂垂"), ("yuntuan", "云团"), ("dujiao", "嘟角"), ("momo", "墨墨"), ("lili", "栗栗"), ("mumu", "暮暮")]
-    @Published var menuCompanion: Bool { didSet { persist(); refreshEnvironment() } }
-    @Published private(set) var menuAvailable = false
-    var usesMenuBar: Bool { !hasNotch && menuCompanion && menuAvailable }
+    // The saved switch belongs to Classic. Modern never creates a pet window.
     @Published var enabled: Bool { didSet { persist(); reconcile() } }
     @Published var resident: Bool { didSet { persist(); configure() } }
     @Published var backdrop: Bool { didSet { persist(); configure() } }
@@ -56,12 +54,10 @@ final class CompanionController: NSObject, ObservableObject {
             refreshCodex()
         }
     }
-    // An older opt-in explicitly depended on a visible pet. Keep that
-    // promise until the user enables the new independent switch.
     private var codexIndependent: Bool
-    private var studio = false
+    private var studio = true
     var studioReminders: Bool {
-        get { codexEnabled && (enabled || codexIndependent) }
+        get { codexEnabled && codexIndependent }
         set { codexEnabled = newValue }
     }
     @Published var codexDirectory: String { didSet { persist(); refreshCodex() } }
@@ -95,7 +91,6 @@ final class CompanionController: NSObject, ObservableObject {
         // Explicit smoke checks use isolated preferences.
         defaults = context.defaults
         let settings = defaults.dictionary(forKey: preferenceKey) ?? [:]
-        menuCompanion = settings["menuCompanion"] as? Bool ?? false
         enabled = settings["enabled"] as? Bool ?? false
         resident = settings["resident"] as? Bool ?? true
         backdrop = settings["backdrop"] as? Bool ?? true
@@ -112,16 +107,10 @@ final class CompanionController: NSObject, ObservableObject {
     func start() {
         guard stopped else { return }
         stopped = false
-        overlay = CompanionOverlay()
-        overlay?.stage.onClick = { [weak self] in
-            guard let self else { return }
-            if !self.resident { self.capture?.dismiss() }
-            self.engine?.action("interact")
-        }
         let capture = NotchCaptureController()
         capture.canWrite = context.canSaveInspiration
         capture.save = context.saveInspiration
-        capture.reserve = { [weak self] in if self?.enabled == true { self?.engine?.action("reserve") } }
+        capture.reserve = { [weak self] in if let self, !studio, enabled { engine?.action("reserve") } }
         capture.release = { [weak self] in self?.engine?.action("release") }
         capture.hovering = { [weak self] value in self?.engine?.action("hovering", value) }
         capture.received = { [weak self] in self?.receiveEvent("receive") }
@@ -171,23 +160,24 @@ final class CompanionController: NSObject, ObservableObject {
 
     func stop() {
         stopped = true
-        timer?.invalidate(); timer = nil; interval = 0
+        stopCompanion()
         environmentTimer?.invalidate(); environmentTimer = nil
         for (center, token) in observers { center.removeObserver(token) }
         observers.removeAll()
-        context.showMenuCompanion(nil)
-        overlay?.orderOut(nil); overlay?.close(); overlay = nil; engine = nil
         capture?.stop(); capture = nil; stopCodex()
     }
 
     private func persist() {
-        defaults.set(["enabled": enabled, "resident": resident, "backdrop": backdrop, "menuCompanion": menuCompanion,
-                      "frequency": frequency, "preset": preset, "capture": captureEnabled,
-                      "independentCodex": codexIndependent, "codex": codexEnabled, "codexDirectory": codexDirectory], forKey: preferenceKey)
+        var settings = defaults.dictionary(forKey: preferenceKey) ?? [:]
+        settings.merge(["enabled": enabled, "resident": resident, "backdrop": backdrop,
+                        "frequency": frequency, "preset": preset, "capture": captureEnabled,
+                        "independentCodex": codexIndependent, "codex": codexEnabled,
+                        "codexDirectory": codexDirectory]) { _, current in current }
+        defaults.set(settings, forKey: preferenceKey)
     }
 
     private func updateReduction() {
-        reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || PanelPreferencesStore(defaults: context.defaults).load().reduceMotion
+        reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || context.panelPreferences().reduceMotion
         engine?.action("reduced", reduced)
         capture?.reduced = reduced
     }
@@ -199,15 +189,36 @@ final class CompanionController: NSObject, ObservableObject {
     }
 
     func refreshEnvironment() {
-        let preferences = PanelPreferencesStore(defaults: defaults).load()
-        if studio && preferences.edition != .modern { context.clearCodexCompletions(Set(IslandContent.CodexSource.allCases)) }
-        studio = preferences.edition == .modern
+        guard !stopped else { return }
+        let preferences = context.panelPreferences()
+        let modern = preferences.edition == .modern
+        if modern != studio {
+            if modern { stopCompanion() }
+            else { context.clearCodexCompletions(Set(IslandContent.CodexSource.allCases)) }
+            studio = modern
+        }
+        // Preserve an active pre-1.2.1 opt-in across later Classic toggles.
+        // A dormant legacy switch (pet off) must not start reading Codex.
+        if studio && codexEnabled && enabled && !codexIndependent {
+            codexIndependent = true
+            persist()
+        }
         capture?.feedback.stage.studio = studio
-        hasNotch = !preferences.reservesSystemIsland && (overlay?.locate() ?? false)
-        menuAvailable = preferences.edition == .modern && context.menuVisible()
-        if !hasNotch { overlay?.orderOut(nil) }
-        if !usesMenuBar { context.showMenuCompanion(nil) }
-        if let overlay, hasNotch { capture?.locate(overlay.notch) }
+        let notch = preferences.reservesSystemIsland ? nil : ScreenLocator.physicalNotch()
+        hasNotch = notch != nil
+        if let notch { capture?.locate(notch) }
+        if !studio {
+            if overlay == nil {
+                let panel = CompanionOverlay()
+                panel.stage.onClick = { [weak self] in
+                    guard let self else { return }
+                    if !self.resident { self.capture?.dismiss() }
+                    self.engine?.action("interact")
+                }
+                overlay = panel
+            }
+            overlay?.locate(notch)
+        }
         isFullScreen = FullScreenDetector().currentState() == .fullScreen
         reconcile()
     }
@@ -218,21 +229,23 @@ final class CompanionController: NSObject, ObservableObject {
         if fullScreen != isFullScreen { isFullScreen = fullScreen; reconcile() }
     }
 
+    private func stopCompanion() {
+        timer?.invalidate()
+        timer = nil
+        interval = 0
+        overlay?.orderOut(nil)
+        overlay?.close()
+        overlay = nil
+        engine = nil
+        issue = nil
+    }
+
     private func reconcile() {
         guard !stopped else { return }
         updateReduction()
         refreshCapture()
         refreshCodex()
-        if studio && !enabled {
-            timer?.invalidate()
-            timer = nil
-            interval = 0
-            context.showMenuCompanion(nil)
-            overlay?.orderOut(nil)
-            engine = nil
-            issue = nil
-            return
-        }
+        guard !studio else { return }
         if engine == nil {
             do {
                 engine = try NativeCompanionEngine(resident: resident, backdrop: backdrop, frequency: frequency, reduced: reduced)
@@ -244,8 +257,7 @@ final class CompanionController: NSObject, ObservableObject {
         }
         // Settings still need character thumbnails when the pet is disabled or
         // the notebook is connected in closed-display mode. No timer runs then.
-        guard enabled, hasNotch || usesMenuBar, !sleeping, !screenSleeping, !sessionInactive, !isFullScreen else {
-            context.showMenuCompanion(nil)
+        guard enabled, hasNotch, !sleeping, !screenSleeping, !sessionInactive, !isFullScreen else {
             timer?.invalidate(); timer = nil; interval = 0; overlay?.orderOut(nil)
             return
         }
@@ -253,9 +265,7 @@ final class CompanionController: NSObject, ObservableObject {
         if timer == nil { lastTime = ProcessInfo.processInfo.systemUptime; setInterval(1.0 / 60) }
     }
 
-    private func setInterval(_ requested: Double) {
-        // Limit tiny menu-bar frames independently of the 60 Hz notch stage.
-        let value = usesMenuBar ? max(requested, reduced ? 1.0 / 8 : 1.0 / 16) : requested
+    private func setInterval(_ value: Double) {
         guard interval != value || timer == nil else { return }
         timer?.invalidate(); interval = value
         let next = Timer(timeInterval: value, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
@@ -274,16 +284,12 @@ final class CompanionController: NSObject, ObservableObject {
         }
         guard let overlay, let engine else { return }
         let cursor = NSEvent.mouseLocation
-        let gaze = usesMenuBar ? CGPoint.zero : CGPoint(x: (cursor.x - overlay.frame.midX) / 160, y: (overlay.frame.midY - cursor.y) / 160)
+        let gaze = CGPoint(x: (cursor.x - overlay.frame.midX) / 160, y: (overlay.frame.midY - cursor.y) / 160)
         guard let frame = engine.frame(dt: dt, preset: preset, gaze: gaze), engine.lastError == nil else {
-            context.showMenuCompanion(nil)
             issue = "小伙伴暂时停下了，请重新打开萌生。"
             timer?.invalidate(); timer = nil; interval = 0; overlay.orderOut(nil); return
         }
-        if usesMenuBar {
-            let visible = frame.text("phase") != "hidden" && frame.number("opacity") > 0.35 && !context.isPanelVisible()
-            context.showMenuCompanion(visible ? CompanionRasterizer.render(frame.commands) : nil)
-        } else { overlay.update(frame) }
+        overlay.update(frame)
         let resting = ["sleep", "tired"].contains(frame.text("mood")) && frame.text("phase") == "active" && frame.number("elapsed") > 2
         setInterval(frame.text("phase") == "hidden" ? 0.25 : reduced ? 1.0 / 15 : resting ? 1.0 / 24 : frame.text("phase") == "idle" ? 1.0 / 30 : 1.0 / 60)
     }
@@ -295,7 +301,7 @@ final class CompanionController: NSObject, ObservableObject {
     }
 
     func captureFeedback(_ event: CaptureFeedbackEvent) {
-        guard enabled else { return }
+        guard !studio, enabled else { return }
         switch event {
         case .hovering(let value): engine?.action("hovering", value)
         case .reserve: engine?.action("reserve")
@@ -306,7 +312,7 @@ final class CompanionController: NSObject, ObservableObject {
     }
 
     func preview(_ mood: String = "idle") {
-        guard enabled else { return }
+        guard !studio, enabled else { return }
         context.hidePanel()
         guard !context.isPanelVisible() else { return }
         engine?.action("panel", false)
@@ -357,7 +363,7 @@ final class CompanionController: NSObject, ObservableObject {
     }
 
     func receiveEvent(_ kind: String) {
-        guard enabled else { return }
+        guard !studio, enabled else { return }
         engine?.action("event", kind)
 #if DEBUG
         recordLiveCheck(["kind": kind, "phase": engine?.frame(dt: 0, preset: preset)?.text("phase") ?? "missing"])

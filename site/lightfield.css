@@ -152,7 +152,7 @@ main section[id]{scroll-margin-top:110px}
 .history-download a:hover{color:#fff;text-decoration:underline}
 .history-download a:focus-visible{outline:2px solid #c7e3ff;outline-offset:5px;border-radius:3px}
 .hero-aside small{margin-top:14px}
-/* All product views are captured from Mac 1.2.0 at their native proportions. */
+/* All product views are captured from Mac 1.2.1 at their native proportions. */
 .screenshot-button{height:auto;aspect-ratio:1732/1210}
 .product-tabs button{padding-inline:16px}
 @media(max-width:600px){.hero-aside .history-download{font-size:11px;margin-top:8px}.download-pair{max-width:280px}.product-tabs button{padding:9px 12px}.screenshot-button{height:auto;min-height:0}}

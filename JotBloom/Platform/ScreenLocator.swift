@@ -21,6 +21,14 @@ enum ScreenLocator {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
+    /// Capture needs the physical target even when Classic's overlay is absent.
+    static func physicalNotch() -> CGRect? {
+        for screen in NSScreen.screens {
+            if let frame = PanelGeometry.physicalNotchFrame(for: metrics(for: screen)) { return frame }
+        }
+        return nil
+    }
+
     static func metrics(for screen: NSScreen) -> ScreenMetrics {
         let id = identifier(for: screen)
         let builtIn = id.map { CGDisplayIsBuiltin($0) != 0 } ?? false

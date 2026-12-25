@@ -96,8 +96,8 @@ targets:
         PRODUCT_NAME: 萌生｜JotBloom
         PRODUCT_MODULE_NAME: JotBloom
         EXECUTABLE_NAME: JotBloom
-        MARKETING_VERSION: 1.2.0
-        CURRENT_PROJECT_VERSION: 1200
+        MARKETING_VERSION: 1.2.1
+        CURRENT_PROJECT_VERSION: 1201
         CODE_SIGN_STYLE: Automatic
         ENABLE_APP_SANDBOX: false
         ENABLE_HARDENED_RUNTIME: false

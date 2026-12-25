@@ -789,6 +789,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         ApplicationExtensionHost.shared.start(context: ApplicationExtensionContext(
             defaults: settingsDefaults,
+            panelPreferences: { [weak panelController] in panelController?.interfacePreferences ?? PanelPreferences() },
             isPanelVisible: { [weak coordinator] in coordinator?.isVisible == true },
             showPanel: { [weak coordinator, weak settingsModel] in
                 guard settingsModel?.blocksPanelInteraction != true else { return }
@@ -810,9 +811,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let island = assistant?.island else { return }
                 let ids = island.queue.codexIDs(for: sources)
                 if !ids.isEmpty { island.resolve(ids) }
-            },
-            menuVisible: { [weak menuBarController] in menuBarController?.isVisible == true },
-            showMenuCompanion: { [weak menuBarController] image in menuBarController?.setCompanion(image) }
+            }
         ))
 
         assistant.start()

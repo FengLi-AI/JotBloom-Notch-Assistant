@@ -217,7 +217,13 @@ final class PanelLayoutTests: XCTestCase {
         let reordered = PanelSlot.navigationSlots.reversed()
         XCTAssertEqual(PanelDestination.matching("", order: Array(reordered)).prefix(6).map(\.target),
                        reordered.map(PanelDestination.Target.tool))
-        XCTAssertEqual(PanelDestination.matching("桌宠").first?.target, .settings("extensions"))
+        XCTAssertEqual(home.first { $0.target == .settings("extensions") }?.title, "提醒与联动")
+        for query in ["提醒与联动", "拖入收录", "Codex 提醒", "Codex 后台完成提醒"] {
+            XCTAssertEqual(PanelDestination.matching(query).first?.target, .settings("extensions"), query)
+        }
+        for query in ["小伙伴", "桌宠", "角色", "桌面宠物", "pet"] {
+            XCTAssertTrue(PanelDestination.matching(query).isEmpty, query)
+        }
         for slot in PanelSlot.navigationSlots {
             XCTAssertTrue(PanelDestination.matching(slot == .inspiration ? "速记" : slot.title).contains { $0.target == .tool(slot) })
         }

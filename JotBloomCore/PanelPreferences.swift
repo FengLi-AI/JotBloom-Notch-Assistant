@@ -185,7 +185,7 @@ public struct PanelDestination: Equatable, Identifiable, Sendable {
         Self(.settings("clipboard"), "剪贴板记录", "clipboard", "监听、保留时间和隐私", "记录 监听 复制历史 剪贴板监听 剪切板 粘贴板 clipboard"),
         Self(.settings("general"), "通用设置", "slider.horizontal.3", "主题、位置和快捷键", "设置 偏好 外观 颜色模式 自动 日出日落 白天 夜间 深色 浅色 新版 经典版 主题 快捷键 展开位置 刘海 灵动岛 悬浮 菜单栏 默认打开 settings dark light"),
         Self(.settings("tabs"), "工具顺序", "rectangle.3.group", "调整「萌生」菜单的顺序", "标签 侧栏 导航 排序 tab"),
-        Self(.settings("extensions"), "提醒与小伙伴", "bell", "拖入文字、Codex 提醒和桌宠", "拖入 收录 角色 伙伴 桌宠 通知 codex codex提醒 codex完成提醒 桌面宠物 pet"),
+        Self(.settings("extensions"), "提醒与联动", "bell", "拖入文字、Codex 后台完成提醒", "拖入 收录 拖入收录 通知 联动 codex codex提醒 codex完成提醒"),
         Self(.settings("ai"), "AI 接口", "slider.horizontal.3", "模型、地址和密钥", "api key apikey ai接口 模型配置 ai设置 大模型 服务商"),
         Self(.settings("storage"), "存储与隐私", "externaldrive", "数据位置和本地维护", "数据 数据库 隐私 磁盘 文件位置 storage"),
         Self(.settings("assistant"), "助手设置", "checkmark.bubble", "助手的行为和权限", "助手权限 授权 助手设置")

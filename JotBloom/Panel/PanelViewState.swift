@@ -145,6 +145,9 @@ final class PanelViewState: ObservableObject {
         preferences = preferencesStore.load()
         refreshClock()
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
+        if isolatedPreferencesSuite != nil, environment["JOTBLOOM_COMPANION_SMOKE"] != nil {
+            preferences.edition = .classic
+        }
         if isolatedPreferencesSuite != nil,
            ProcessInfo.processInfo.environment["JOTBLOOM_REVIEW_APPEARANCE"] == "light" {
             preferences.appearance = .light

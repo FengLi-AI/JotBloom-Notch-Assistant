@@ -24,18 +24,13 @@ final class CompanionOverlay: NSPanel {
     override var canBecomeMain: Bool { false }
 
     @discardableResult
-    func locate() -> Bool {
-        for screen in NSScreen.screens {
-            let metrics = ScreenLocator.metrics(for: screen)
-            guard let physical = PanelGeometry.physicalNotchFrame(for: metrics) else { continue }
-            notch = physical
-            let scale = physical.height / 32
-            setFrame(CGRect(x: physical.minX - 45 * scale, y: physical.minY,
-                            width: 45 * scale, height: physical.height), display: true)
-            return true
-        }
-        orderOut(nil)
-        return false
+    func locate(_ physical: CGRect? = ScreenLocator.physicalNotch()) -> Bool {
+        guard let physical else { orderOut(nil); return false }
+        notch = physical
+        let width = 45 * physical.height / 32
+        setFrame(CGRect(x: physical.minX - width, y: physical.minY,
+                        width: width, height: physical.height), display: true)
+        return true
     }
 
     func update(_ frame: CompanionFrame) {

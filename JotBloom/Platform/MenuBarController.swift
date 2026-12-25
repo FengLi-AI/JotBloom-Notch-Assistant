@@ -9,8 +9,6 @@ final class MenuBarController: NSObject {
         guard BloomInstall.isPreview else { return "萌生" }
         return BloomInstall.workspace == .polish ? "萌生 2.0 精修版" : "萌生 2.0 体验版"
     }
-    private var showsCompanion = false
-    var isVisible: Bool { statusItem.isVisible }
 
     private lazy var studioIcon: NSImage = {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
@@ -31,7 +29,6 @@ final class MenuBarController: NSObject {
         guard studio != value else { return }
         studio = value
         assistantDrop?.panel.destination.studio = value
-        showsCompanion = false
         restoreIcon()
     }
 
@@ -41,15 +38,6 @@ final class MenuBarController: NSObject {
         statusItem.button?.image = image
     }
 
-    /// Reuse the status button, including all of its native mouse/drop handling.
-    func setCompanion(_ image: CGImage?) {
-        guard studio, statusItem.isVisible, let image else {
-            if showsCompanion { showsCompanion = false; restoreIcon() }
-            return
-        }
-        showsCompanion = true
-        statusItem.button?.image = NSImage(cgImage: image, size: .init(width: 21, height: 16.8))
-    }
     let dropView = AssistantStatusDropView(frame: .zero)
     var assistantDrop: AssistantMenuDrop? { didSet { dropView.coordinator = assistantDrop } }
     private let statusItem: NSStatusItem
@@ -89,7 +77,7 @@ final class MenuBarController: NSObject {
     }
 
     func setVisible(_ visible: Bool) {
-        if !visible { assistantDrop?.cancel(); setCompanion(nil) }
+        if !visible { assistantDrop?.cancel() }
         statusItem.isVisible = visible
         ApplicationExtensionHost.shared.module?.screenLayoutDidChange()
     }

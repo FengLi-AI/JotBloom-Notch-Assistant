@@ -10,8 +10,42 @@ enum CompanionSmoke {
         func check(_ name: String, _ result: Bool) { checks.append(["name": name, "passed": result]) }
         let directory = URL(fileURLWithPath: destination, isDirectory: true)
         do {
-            controller.codexEnabled = false
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let suite = "JotBloom.CompanionSmoke." + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = PanelPreferencesStore(defaults: defaults)
+            let mock = ApplicationExtensionContext(
+                defaults: defaults, panelPreferences: { settings.load() }, isPanelVisible: { true }, showPanel: {}, hidePanel: {},
+                showSettings: {}, canSaveInspiration: { true }, saveInspiration: { _ in }
+            )
+            for (pet, independent, active) in [(true, false, true), (false, true, true), (false, false, false)] {
+                defaults.set(["enabled": pet, "menuCompanion": true, "preset": "mumu", "codex": true,
+                              "independentCodex": independent, "codexDirectory": directory.path],
+                             forKey: "jotbloom.companion.preferences.v1")
+                let probe = CompanionController(context: mock)
+                probe.start()
+                check("modern suppresses inherited pets", probe.overlay == nil && probe.engine == nil)
+                check("modern respects previous reminder consent", probe.studioReminders == active)
+                check("capture works without pet window", probe.capture?.enabled == true && probe.preset == "mumu")
+                settings.save(PanelPreferences(edition: .classic))
+                probe.refreshEnvironment()
+                check("classic restores the saved character", probe.enabled == pet && probe.thumbnail("mumu") != nil)
+                probe.enabled = false
+                settings.save(PanelPreferences(edition: .modern))
+                probe.refreshEnvironment()
+                check("classic teardown keeps independent reminders",
+                      probe.overlay == nil && probe.engine == nil && probe.studioReminders == active)
+                probe.stop()
+            }
+            // The rendering and capture checks below exercise the Classic surface.
+            guard context.defaults !== UserDefaults.standard,
+                  ProcessInfo.processInfo.environment["JOTBLOOM_DEBUG_DATA_DIRECTORY"] != nil else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            controller.codexEnabled = false
+            check("native rendering probe uses Classic", context.panelPreferences().edition == .classic)
+            controller.enabled = true
             check("companion module is attached to native settings", ApplicationExtensionHost.shared.module is JotBloomCompanionExtension)
             let engine = try NativeCompanionEngine(resident: false, backdrop: true, frequency: 50, reduced: false)
             func advance(_ duration: Double) -> CompanionFrame? {

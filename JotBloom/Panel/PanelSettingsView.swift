@@ -537,7 +537,7 @@ struct StudioSettingsMenu: View {
                             ("systemPrompt", "系统提示词", "text.bubble"),
                             ("about", "关于", "info.circle")]
         if let extensionTitle {
-            items.insert(("extensions", modern ? "提醒与小伙伴" : extensionTitle, "sparkles"), at: 1)
+            items.insert(("extensions", modern ? "提醒与联动" : extensionTitle, modern ? "bell" : "sparkles"), at: 1)
         }
         return items
     }

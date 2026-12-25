@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 struct ApplicationExtensionContext {
     let defaults: UserDefaults
+    let panelPreferences: () -> PanelPreferences
     let isPanelVisible: () -> Bool
     let showPanel: () -> Void
     let hidePanel: () -> Void
@@ -15,8 +16,6 @@ struct ApplicationExtensionContext {
     let saveInspiration: (String) async throws -> Void
     var notifyCodexCompletion: (IslandContent.CodexSource) -> Void = { _ in }
     var clearCodexCompletions: (Set<IslandContent.CodexSource>) -> Void = { _ in }
-    var menuVisible: () -> Bool = { false }
-    var showMenuCompanion: (CGImage?) -> Void = { _ in }
 }
 
 @MainActor
