@@ -50,11 +50,11 @@
   const themeButtons=[...document.querySelectorAll('[data-preview-theme]')];
   async function renderPicture(){
     const ticket=++pictureRevision,f=features[selectedFeature],theme=previewTheme;
-    const src=`assets/1.2.0/${theme}-${f.image}.png`,next=new Image();next.src=src;
+    const src=`assets/1.2.1/${theme}-${f.image}.png`,next=new Image();next.src=src;
     themeButtons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.previewTheme===theme)));
     try{await next.decode();}catch{if(ticket===pictureRevision)document.querySelector('#feature-label').textContent='截图加载未完成，请重试';return;}
     if(ticket!==pictureRevision)return;
-    img.src=src;img.alt=`萌生 Mac 1.2.0 ${theme==='light'?'浅色':'深色'} · ${f.label}原生界面截图`;
+    img.src=src;img.alt=`萌生 Mac 1.2.1 ${theme==='light'?'浅色':'深色'} · ${f.label}原生界面截图`;
     document.querySelector('.screenshot-button').dataset.theme=theme;
     document.querySelector('#feature-label').textContent=f.label;
     if(!reduced.matches)img.animate([{opacity:.3},{opacity:1}],{duration:360,easing:'cubic-bezier(.22,1,.36,1)'});
