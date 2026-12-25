@@ -79,6 +79,7 @@ struct ChatView: View {
             }
             }
             if showingTasks, let assistantModel {
+                if studio, let studioPanel { ActivityListLink(center: studioPanel.activities) }
                 // Both placeholders belong to the viewport, outside the list.
                 // A lazy scroll stack only proposes its intrinsic content height.
                 if studio, assistantModel.coordinator.ready,

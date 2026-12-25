@@ -56,7 +56,7 @@ final class StudioWake {
                         radius: 9 + 4 * spread + 4 * pull, shoulder: 8 + 2 * spread + 3 * pull)
     }
 
-    func start(at rect: CGRect, reduced: Bool) {
+    func start(at rect: CGRect, reduced: Bool, extended: Bool = false) {
         guard rect.width > 0, rect.height > 0, rect.height < 70 else { return }
         guard !active || notch != rect else { return }
         if rect != notch { hide(immediately: true) }
@@ -81,6 +81,7 @@ final class StudioWake {
             folding.aim(target)
             return
         }
+        if extended { amount = 1 }
         if !w.isVisible { render(); w.orderFrontRegardless() }
         animate(to: 1)
     }
@@ -167,7 +168,7 @@ final class StudioWake {
 
     private func render() {
         guard let view = window?.contentView as? WakeSurface else { return }
-        view.show(geometry, cameraWidth: notch.width, choices: choices, progress: pull,
+        view.show(geometry, cameraSize: notch.size, choices: choices, progress: pull,
                   reduced: reduce, light: tone == .light)
     }
 }
@@ -338,7 +339,7 @@ private final class WakeSurface: NSView {
         CATransaction.commit()
     }
 
-    func show(_ preview: StudioWake.Geometry, cameraWidth: CGFloat, choices: PanelEntryPull?,
+    func show(_ preview: StudioWake.Geometry, cameraSize: CGSize, choices: PanelEntryPull?,
               progress: CGFloat, reduced: Bool, light: Bool) {
         if !wantsLayer { wantsLayer = true }
         guard let layer else { return }
@@ -368,7 +369,7 @@ private final class WakeSurface: NSView {
         // clear of both the sensor and the cursor throughout the gesture.
         let cap = CGRect(x: rect.minX, y: rect.minY + 55 * progress,
                          width: rect.width, height: rect.height - 55 * progress)
-        wings?.preview(on: shell, rect: cap, cameraWidth: cameraWidth, light: light)
+        wings?.preview(on: shell, rect: cap, cameraSize: cameraSize, light: light)
         ribbon.display(on: shell, frame: rect, choices: choices, progress: progress,
                        reduced: reduced, light: light, scale: scale)
         CATransaction.commit()

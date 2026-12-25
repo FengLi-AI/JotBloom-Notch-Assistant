@@ -122,8 +122,12 @@ probe = r'''
             let wings = PanelCameraHandoff(mark: mark)
             let rect = CGRect(x: (size.width - seed.width) / 2, y: size.height - seed.height,
                               width: seed.width, height: seed.height)
-            wings.preview(on: hover, rect: rect, cameraWidth: motion.collapsedSize.width, light: true)
+            wings.preview(on: hover, rect: rect, cameraSize: motion.collapsedSize, light: true)
             let left = mark.position, right = wings.arrow.position
+            check("camera_\(name)_wings_share_physical_row",
+                  abs(left.y - (rect.maxY - motion.collapsedSize.height / 2)) < 0.01 &&
+                  left.y == right.y && abs(left.x + right.x - rect.midX * 2) < 0.01 &&
+                  abs(mark.affineTransform().a - 0.90) < 0.01)
             let initial = PanelSurfaceMotion.Snapshot(size: seed, contentOpacity: 0, unfold: 0, handoff: wings)
             motion.prepare(from: initial)
             func red() -> CGFloat {

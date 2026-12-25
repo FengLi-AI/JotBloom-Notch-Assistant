@@ -7,6 +7,7 @@ final class MenuBarController: NSObject {
     private var studio = false
     private var productTitle: String {
         guard BloomInstall.isPreview else { return "萌生" }
+        if BloomInstall.workspace == .lab { return "萌生 联动体验版" }
         return BloomInstall.workspace == .polish ? "萌生 2.0 精修版" : "萌生 2.0 体验版"
     }
 
@@ -111,7 +112,7 @@ final class MenuBarController: NSObject {
         settingsItem.target = self
         menu.addItem(settingsItem)
         if onDevelopmentControls != nil {
-            let item = NSMenuItem(title: "开发与验收…", action: #selector(showDevelopmentControls), keyEquivalent: "")
+            let item = NSMenuItem(title: BloomInstall.workspace == .lab ? "联动体验台…" : "开发与验收…", action: #selector(showDevelopmentControls), keyEquivalent: "")
             item.target = self; menu.addItem(item)
         }
         menu.addItem(.separator())

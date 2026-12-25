@@ -29,6 +29,17 @@ final class ChatStreamTests: XCTestCase {
             var decoder = ChatStreamDecoder(); XCTAssertThrowsError(try decoder.feed(Data(text.utf8)))
         }
     }
+    func testNullToolPlaceholdersDoNotDiscardTextOrPermitTools() throws {
+        var decoder = ChatStreamDecoder()
+        let text = event(#"{"content":"正文","function_call":null,"tool_calls":null}"#)
+            + event("{}", finish: "\"stop\"") + "data: [DONE]\n\n"
+        XCTAssertEqual(try decoder.feed(Data(text.utf8)), ["正文"])
+        XCTAssertEqual(try decoder.completion(), .complete)
+        for delta in [#"{"tool_calls":[{"id":"call"}]}"#, #"{"function_call":{"name":"none"}}"#] {
+            var invalid = ChatStreamDecoder()
+            XCTAssertThrowsError(try invalid.feed(Data(event(delta).utf8)))
+        }
+    }
     func testOversizedAndInvalidUTF8FramesRejected() throws {
         var oversized = ChatStreamDecoder(); XCTAssertThrowsError(try oversized.feed(Data(String(repeating: "x", count: 65_537).utf8)))
         var invalid = ChatStreamDecoder(); XCTAssertThrowsError(try invalid.feed(Data([0xFF, 0x0A])))

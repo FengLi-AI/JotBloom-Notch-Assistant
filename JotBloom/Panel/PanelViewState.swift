@@ -9,6 +9,7 @@ enum PanelTab: String, CaseIterable {
     case fileShelf
     case prompts
     case chat
+    case mirror
     case inspirationLibrary
     case globalSearch
 }
@@ -20,6 +21,20 @@ enum InspirationDetailOrigin: Equatable {
 
 @MainActor
 final class PanelViewState: ObservableObject {
+    let mirror = StudioMirrorModel()
+    let activities = StudioActivityCenter()
+    @Published private(set) var activityPending = false
+    func observeActivity() {
+        activities.$unread.removeDuplicates().assign(to: &$activityPending)
+    }
+    private(set) var returnAfterMirror: PanelTab = .inspiration
+
+    func putMirrorAway() {
+        guard selectedTab == .mirror else { return }
+        mirror.leave()
+        selectedTab = returnAfterMirror
+    }
+
     var onChangeAppearance: ((PanelAppearance, NSRect) -> Void)?
     var onDragWindow: ((CGSize?) -> Void)?
     var onOpenTasks: (() -> Void)?
@@ -103,7 +118,12 @@ final class PanelViewState: ObservableObject {
                oldValue.edition != preferences.edition { refreshClock() }
         }
     }
-    @Published private(set) var isSettingsOpen = false
+    @Published private(set) var isSettingsOpen = false {
+        didSet {
+            if !isSettingsOpen { editingSearchKey = false }
+            updateCredentialPrivacy()
+        }
+    }
     @Published var assistantRoute: AssistantRoute = .conversation
     @Published var assistantNeedsAttention = false
     func openAssistantTask(id: String, fromList: Bool = false) {
@@ -112,7 +132,30 @@ final class PanelViewState: ObservableObject {
     @Published var fileShelfPreview = false
     @Published var isPromptEditorOpen = false
     @Published var showingIntro = false
-    @Published var settingsSection = "general"
+    @Published var settingsSection = "general" {
+        didSet {
+            if settingsSection != "assistant" { editingSearchKey = false }
+            updateCredentialPrivacy()
+        }
+    }
+
+    // The settings view stays mounted during a trip to another application.
+    // No draft, credential, cursor position or return route is serialized.
+    var settingsSuspended = false
+    var editingSearchKey = false { didSet { updateCredentialPrivacy() } }
+    var onCredentialPrivacyChange: ((Bool) -> Void)?
+    private(set) var protectingCredentials = false
+    private func updateCredentialPrivacy() {
+        let active = isSettingsOpen && (settingsSection == "ai" ||
+                                       (settingsSection == "assistant" && editingSearchKey))
+        guard active != protectingCredentials else { return }
+        protectingCredentials = active
+        onCredentialPrivacyChange?(active)
+    }
+    var canSuspendSettings: Bool {
+        isSettingsOpen && !showingIntro && !fileShelfPreview &&
+            (protectingCredentials || settingsSection == "systemPrompt")
+    }
     @Published private(set) var keyboardNavigation = false
 
     func useKeyboardNavigation() { if !keyboardNavigation { keyboardNavigation = true } }
@@ -123,18 +166,27 @@ final class PanelViewState: ObservableObject {
     private var expansionBeforeSettings = false
     private var expansionBeforeFocusedTabs = false
     @Published private(set) var isPresented = false
-    func setPresented(_ value: Bool) { isPresented = value }
+    func setPresented(_ value: Bool) {
+        if !value, selectedTab == .mirror { mirror.leave() }
+        isPresented = value
+    }
     private func prefersExpanded(_ tab: PanelTab) -> Bool { !modern && (tab == .chat || tab == .globalSearch) }
     private var isolatedPreferencesSuite: String?
 
     init() {
         var defaults = BloomInstall.defaults
-#if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
+#if DEBUG
         let environment = ProcessInfo.processInfo.environment
+        var isolatePanel = environment["JOTBLOOM_COMPANION_SMOKE"] != nil
+#if JOTBLOOM_LOCAL_DEVELOPMENT
         if AssistantDevelopmentLauncher.enabled {
             defaults = UserDefaults(suiteName: AssistantDevelopmentLauncher.suite)!
         } else if environment.keys.contains(where: { $0.hasPrefix("JOTBLOOM_STAGE") && $0.hasSuffix("_SMOKE") })
             || environment["JOTBLOOM_DEBUG_DATA_DIRECTORY"] != nil || environment["JOTBLOOM_ASSISTANT_PREVIEW"] == "1" {
+            isolatePanel = true
+        }
+#endif
+        if isolatePanel {
             // Debug harnesses must not inherit or change the user's preferred default tab.
             let suite = "JotBloom.Debug.\(UUID().uuidString)"
             defaults = UserDefaults(suiteName: suite)!
@@ -144,7 +196,7 @@ final class PanelViewState: ObservableObject {
         preferencesStore = PanelPreferencesStore(defaults: defaults)
         preferences = preferencesStore.load()
         refreshClock()
-#if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
+#if DEBUG
         if isolatedPreferencesSuite != nil, environment["JOTBLOOM_COMPANION_SMOKE"] != nil {
             preferences.edition = .classic
         }
@@ -200,6 +252,7 @@ final class PanelViewState: ObservableObject {
 
     func openSettings() {
         guard !isSettingsOpen else { return }
+        putMirrorAway()
         if insertion != nil { insertion = nil }
         expansionBeforeSettings = isExpanded
         settingsSection = "general"
@@ -230,7 +283,7 @@ final class PanelViewState: ObservableObject {
     @Published private(set) var inspirationDetailOrigin: InspirationDetailOrigin?
 
     func update(metrics: ScreenMetrics) {
-        cameraFrame = PanelGeometry.physicalNotchFrame(for: metrics)
+        cameraFrame = PanelGeometry.hotZoneFrame(for: metrics)
         hasPhysicalNotch = cameraFrame != nil
         notchHeight = PanelGeometry.notchHeight(for: metrics)
         notchWidth = PanelGeometry.notchWidth(for: metrics)
@@ -267,6 +320,11 @@ final class PanelViewState: ObservableObject {
     }
 
     func select(_ tab: PanelTab) {
+        if tab == .mirror {
+            guard modern, selectedTab != .mirror else { return }
+            let previous = selectedTab == .globalSearch ? (searchOrigin ?? .inspiration) : selectedTab
+            returnAfterMirror = previous == .mirror ? .inspiration : previous
+        } else if selectedTab == .mirror { putMirrorAway() }
         if insertion != nil { insertion = nil }
         if tab == .globalSearch && selectedTab != tab {
             searchOrigin = selectedTab

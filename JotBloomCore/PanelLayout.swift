@@ -174,7 +174,8 @@ public struct PanelEntryPull {
     public private(set) var reveal: CGFloat = 0
     private let start: CGPoint
 
-    public init(origin: CGRect, visible: CGRect, start: CGPoint, primary: PanelSlot, menu: Bool) {
+    public init(origin: CGRect, visible: CGRect, start: CGPoint, primary: PanelSlot, menu: Bool,
+                customSlots: [PanelSlot]? = nil) {
         self.origin = origin
         self.start = start
         self.primary = primary
@@ -184,15 +185,8 @@ public struct PanelEntryPull {
         let x = min(max(visible.minX + 8, origin.midX - width / 2), visible.maxX - 8 - width)
         let bottom = (menu ? min(visible.maxY, origin.minY) : origin.minY) - 60
         self.frame = CGRect(x: x, y: bottom, width: width, height: menu ? 54 : origin.height + 60)
-        var items: [PanelSlot] = [primary == .inspirationLibrary ? .inspiration : .inspirationLibrary,
-                                  primary, primary == .clipboard ? .inspiration : .clipboard]
-        // Near a screen edge the entire menu shifts inwards. A straight
-        // pull should still land on the user's chosen launch action.
-        if menu {
-            let direct = min(2, max(0, Int((origin.midX - x - 7) * 3 / max(1, width - 14))))
-            items.swapAt(1, direct)
-        }
-        slots = items
+        // Keep visual order stable even when the menu is clamped to an edge.
+        slots = PanelPreferences.shortcuts(excluding: primary, preferred: customSlots)
     }
 
     public func cell(_ i: Int) -> CGRect {
@@ -222,11 +216,9 @@ public struct PanelEntryPull {
     public mutating func release(at point: CGPoint) -> PanelSlot? {
         track(point)
         if engaged { return selection.map { slots[$0] } }
-        let down = start.y - point.y
-        if HotZoneClickPolicy.contains(point, in: origin) || (!menu && down > 12 && down > abs(point.x - start.x) * 0.85) {
-            return primary
-        }
-        return nil
+        // Releasing in the unselected gap must not launch an unrelated
+        // homepage. Apply the same jitter tolerance to open and close.
+        return HotZoneClickPolicy.isCameraTap(from: start, to: point, in: origin) ? primary : nil
     }
 }
 
@@ -448,9 +440,14 @@ public enum PanelResize {
 /// path and shadow. Attached shoulders are carved *inside* the window, so
 /// there is no cropped or mismatched portion on either side of the screen.
 public enum PanelContour {
+    // AppKit's shoulder is measured from the window edge. Content aligns to
+    // the vertical wall of the shell below the curve, never the window edge.
+    public static func studioShoulder(_ raw: CGFloat = 15) -> CGFloat { raw * 0.83 }
+    public static func wallInset(shoulder: CGFloat) -> CGFloat { shoulder * 0.72 }
+
     public static func path(in rect: CGRect, attached: Bool, radius: CGFloat, shoulder: CGFloat) -> CGPath {
         let depth = attached ? min(max(0, shoulder), rect.height * 0.32, rect.width * 0.12) : 0
-        let inset = depth * 0.72
+        let inset = wallInset(shoulder: depth)
         let left = rect.minX + inset, right = rect.maxX - inset
         let top = rect.maxY, bottom = rect.minY
         let r = max(0, min(radius, (right - left) * 0.5, attached ? rect.height - depth : rect.height / 2))

@@ -6,6 +6,7 @@ import Foundation
 public enum PreviewWorkspace: String, CaseIterable {
     case evaluation = "com.jotbloom.mengsheng.studio2"
     case polish = "com.jotbloom.mengsheng.studio2.polish"
+    case lab = "com.jotbloom.mengsheng.studio2.lab"
     case development = "com.jotbloom.mengsheng.studio2.debug"
     case assistant = "com.jotbloom.mengsheng.studio2.assistant"
 

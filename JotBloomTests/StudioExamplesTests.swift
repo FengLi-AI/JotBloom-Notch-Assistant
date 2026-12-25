@@ -4,6 +4,17 @@ import XCTest
 @testable import JotBloomCore
 
 final class StudioExamplesTests: XCTestCase {
+    func testLabNeverSeedsIntoThePolishOrReleaseWorkspace() async throws {
+        let root = try TestTemporaryDirectory.make()
+        defer { TestTemporaryDirectory.remove(root) }
+        let installed = try await PreviewWorkspace.lab.installExamplesIfNew(in: root)
+        XCTAssertTrue(installed)
+        let contents = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertEqual(contents, [PreviewWorkspace.lab.rawValue])
+        let installedAgain = try await PreviewWorkspace.lab.installExamplesIfNew(in: root)
+        XCTAssertFalse(installedAgain)
+    }
+
     func testPolishIsAFirstLaunchOnlyLocalLibrary() async throws {
         let support = try TestTemporaryDirectory.make()
         defer { TestTemporaryDirectory.remove(support) }
@@ -76,7 +87,7 @@ final class StudioExamplesTests: XCTestCase {
     func testExamplesRefuseOtherEditionsAndNeverPopulateExistingDatabases() async throws {
         let support = try TestTemporaryDirectory.make()
         defer { TestTemporaryDirectory.remove(support) }
-        for workspace in PreviewWorkspace.allCases where workspace != .polish {
+        for workspace in PreviewWorkspace.allCases where ![.polish, .lab].contains(workspace) {
             do {
                 _ = try await workspace.installExamplesIfNew(in: support)
                 XCTFail("Unexpected example installation in \(workspace.rawValue)")

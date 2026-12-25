@@ -118,7 +118,7 @@ final class CompanionController: NSObject, ObservableObject {
         self.capture = capture
         codex.onCompletion = { [weak self] event in
             guard let self, codexWatching, !stopped else { return }
-            if studio { context.notifyCodexCompletion(event.host.activitySource) }
+            if studio { context.notifyCodexCompletion(event, codex.timeAway(from: event.host)) }
             else { receiveEvent("notify") }
         }
         codex.onForeground = { [weak self] value in self?.engine?.action("foreground", value) }
@@ -334,17 +334,17 @@ final class CompanionController: NSObject, ObservableObject {
         capture?.presentationAllowed = captureEnabled && hasNotch && !context.isPanelVisible() && !sleeping && !screenSleeping && !sessionInactive && !isFullScreen
     }
 
-    private func stopCodex() {
+    private func stopCodex(clear: Bool = true) {
         codex.stop()
         codexWatching = false
-        context.clearCodexCompletions(Set(IslandContent.CodexSource.allCases))
+        if clear { context.clearCodexCompletions(Set(IslandContent.CodexSource.allCases)) }
     }
 
     private func refreshCodex() {
         let configured = studio ? studioReminders : codexEnabled && enabled
         let watch = configured && !stopped && !sleeping && !screenSleeping && !sessionInactive
         if !watch {
-            if codexWatching { stopCodex() }
+            if codexWatching { stopCodex(clear: !configured) }
             codexStatus = configured ? "完成提醒已暂停" : codexEnabled && !studio ? "显示小伙伴后，将自动接收完成提醒。" : "未开启完成提醒"
         } else if !codexWatching {
             codexWatching = true; codex.start(root: URL(fileURLWithPath: codexDirectory, isDirectory: true))

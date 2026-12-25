@@ -31,6 +31,8 @@ final class CodexCompletionMonitor {
         readTask?.cancel(); readTask = nil; session = nil
         notifyingHost = nil; onForeground(true)
     }
+    func timeAway(from host: CodexHost) -> TimeInterval { foreground.timeAway(from: host) }
+
     func appChanged() {
         let current = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         foreground.record(current)

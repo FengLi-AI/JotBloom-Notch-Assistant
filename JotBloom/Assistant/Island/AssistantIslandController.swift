@@ -8,6 +8,16 @@ final class AssistantIslandController {
     let model = IslandViewModel()
     let gate = PresentationGate()
     private(set) var queue = IslandEventQueue()
+    weak var activities: StudioActivityCenter?
+    var modernEvent: ((IslandContent, StudioActivityCenter) -> Void)?
+    private var modern: Bool { activities != nil && preferences().edition == .modern }
+
+    private func updateActivityMode() {
+        activities?.configure(conditions: gate.conditions, reserved: gate.reservedForCapture,
+                              parked: parkedFrame() != nil, quiet: quiet, preferences: preferences(),
+                              reduced: appReducesMotion() || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
     var onAction: ((IslandAction, [IslandContent]) -> Bool)?
     var onPresent: ((IslandContent) -> Void)?
     var onPendingChanged: ((Bool) -> Void)?
@@ -32,7 +42,7 @@ final class AssistantIslandController {
             onPendingChanged?(needsIndicator)
         }
     }
-    var needsIndicator: Bool { discoveryGlow || queue.hasPending || (quiet && !queue.waiting.isEmpty) }
+    var needsIndicator: Bool { activities?.unread == true || discoveryGlow || queue.hasPending || (quiet && !queue.waiting.isEmpty) }
     private var compactGeometry = IslandGeometry(width: 280, height: 72, bottomRadius: 20, shoulderRadius: 15)
     private var baseGeometry = IslandGeometry(width: 180, height: 32, bottomRadius: 10, shoulderRadius: 4)
     private var timers: [String: Task<Void, Never>] = [:]
@@ -76,6 +86,7 @@ final class AssistantIslandController {
 
     func stop() {
         stopped = true; cancelTimers(); gate.stop()
+        activities?.stop()
         monitors.forEach(NSEvent.removeMonitor); monitors.removeAll()
         model.hitRegion.enabled = false; model.hitRegion.update()
         panel.orderOut(nil); panel.contentView = nil; panel.close()
@@ -84,6 +95,12 @@ final class AssistantIslandController {
     func receive(_ content: IslandContent) {
         guard !stopped else { return }
         gate.refresh()
+        if modern, let activities, let modernEvent {
+            modernEvent(content, activities)
+            onPendingChanged?(needsIndicator)
+            onStateChanged?()
+            return
+        }
         let before = queue.current
         let allowed = gate.allowsPresentation && !quiet
         queue.enqueue(content, at: ProcessInfo.processInfo.systemUptime, presenting: allowed)
@@ -118,6 +135,7 @@ final class AssistantIslandController {
     }
 
     func resolve(_ ids: Set<UUID>) {
+        for id in ids { activities?.withdraw(id.uuidString) }
         let before = queue.current
         queue.resolve(ids); onPendingChanged?(needsIndicator)
         if model.stage == .glow { rest() }
@@ -143,6 +161,11 @@ final class AssistantIslandController {
     }
 
     func refreshAppearance() {
+        updateActivityMode()
+        if modern {
+            if model.stage != .hidden || panel.isVisible || queue.hasPending || queue.current != nil { reset() }
+            return
+        }
         let previousReduction = model.reduced, previousFloating = model.floating, previousFrame = panel.frame
         let changed = model.studio != (preferences().edition == .modern)
         if changed { model.studio = preferences().edition == .modern; measuredCard = nil }
@@ -237,6 +260,7 @@ final class AssistantIslandController {
     }
 
     private func rest() {
+        guard !modern else { panel.orderOut(nil); return }
         guard gate.allowsPresentation else { panel.orderOut(nil); return }
         locate()
         model.geometry = baseGeometry; model.offsetY = 0
@@ -368,6 +392,12 @@ final class AssistantIslandController {
     private func reconcileEnvironment() {
         guard !stopped else { return }
         defer { onPendingChanged?(needsIndicator) }
+        updateActivityMode()
+        if modern {
+            if panel.isVisible || model.stage != .hidden { reset() }
+            onStateChanged?()
+            return
+        }
         if !gate.allowsPresentation || quiet {
             if !suppressed {
                 queue.suspend(); suppressed = true; cancelTimers()

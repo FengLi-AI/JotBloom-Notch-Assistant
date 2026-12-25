@@ -55,6 +55,33 @@ final class SettingsTests: XCTestCase {
             XCTAssertEqual(value.retentionPolicy.maximumBytes, bytes == 0 ? nil : bytes)
         } } }
     }
+    func testServerChangesRespectSlotPortAndClearedAddressAcrossRelaunch() throws {
+        let suite = "JotBloom.Endpoint." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AppSettingsStore(defaults: defaults)
+        XCTAssertNil(store.changedServer("https://a.test/v1", slot: .main))
+        // A pre-1.3 dictionary has no origin metadata.
+        defaults.set(["mainURL": "https://A.test/v1", "auxURL": "https://b.test:8443/v1"],
+                     forKey: "jotbloom.settings.v1")
+        XCTAssertNil(store.changedServer("https://a.test:443/v2/", slot: .main))
+        XCTAssertNil(store.changedServer("https://b.test:8443/openai", slot: .auxiliary))
+        XCTAssertEqual(store.changedServer("https://b.test/v1", slot: .auxiliary), "https://b.test")
+        XCTAssertEqual(store.changedServer("https://a.test:8443", slot: .main), "https://a.test:8443")
+        XCTAssertNil(store.changedServer("not a URL", slot: .main))
+        var value = store.load()
+        value.main.baseURL = ""
+        store.save(value)
+        store.save(value)
+        let reopened = AppSettingsStore(defaults: defaults)
+        XCTAssertNil(reopened.changedServer("https://a.test", slot: .main))
+        XCTAssertEqual(reopened.changedServer("https://b.test/private/chat/completions", slot: .main), "https://b.test")
+        XCTAssertNil(reopened.changedServer("https://b.test:8443/v1", slot: .auxiliary))
+        XCTAssertFalse(defaults.dictionaryRepresentation().description.contains("https://A.test/v1"))
+        value.main.baseURL = "http://127.0.0.1:8080"
+        store.save(value)
+        XCTAssertEqual(store.changedServer("https://127.0.0.1:8080", slot: .main), "https://127.0.0.1:8080")
+    }
     func testAuxiliaryResolutionNeverMixesFallbackCredentials() {
         var value = AppSettings()
         value.main = .init(baseURL: "https://main.test/v1", model: "main")

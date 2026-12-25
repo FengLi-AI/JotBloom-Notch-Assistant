@@ -90,6 +90,10 @@ final class ChatTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody!) as? [String: Any])
         XCTAssertEqual(json["stream"] as? Bool, true); XCTAssertEqual(json["max_tokens"] as? Int, 2048)
         XCTAssertEqual(json["temperature"] as? Double, 0.8); XCTAssertEqual((json["thinking"] as? [String: String])?["type"], "disabled")
+        let flash = try ChatContext.request(configuration: .init(baseURL: "https://api.deepseek.com/v1", model: "deepseek-flash"), key: "fixture", messages: messages)
+        let flashJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(flash.httpBody)) as? [String: Any])
+        XCTAssertEqual((flashJSON["thinking"] as? [String: String])?["type"], "disabled")
+        XCTAssertEqual(flashJSON["max_tokens"] as? Int, 2048)
         let other = try ChatContext.request(configuration: ModelConfiguration(baseURL: "https://example.com/v1", model: "deepseek-v4-flash"), key: "fixture", messages: messages)
         let otherJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: other.httpBody!) as? [String: Any]); XCTAssertNil(otherJSON["thinking"])
     }

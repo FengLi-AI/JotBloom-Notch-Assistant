@@ -10,13 +10,43 @@ final class PanelLayoutTests: XCTestCase {
                       safeTop: 32, hasSystemIsland: island)
     }
 
+    func testActivityWingsConsumeNeitherTheCameraNorAdjacentMenuItems() throws {
+        let g = try XCTUnwrap(ActivityGeometry(metrics: metrics(), placement: .automatic))
+        XCTAssertTrue(g.attached)
+        XCTAssertEqual(g.compact.height, 37)
+        XCTAssertEqual(g.compact.width, g.camera.width + 96)
+        for open in [true,false] {
+            for y in [g.camera.minY, g.camera.midY, g.camera.maxY] {
+                for x in stride(from: g.camera.minX, to: g.camera.maxX, by: 0.5) {
+                    XCTAssertEqual(g.zone(at: .init(x: x, y: y), open: open), .camera)
+                }
+                XCTAssertEqual(g.zone(at: .init(x:g.left.midX,y:y), open:open), .left)
+                XCTAssertEqual(g.zone(at: .init(x:g.right.midX,y:y), open:open), .right)
+                XCTAssertEqual(g.zone(at: .init(x:g.left.minX-1,y:y), open:open), .outside)
+                XCTAssertEqual(g.zone(at: .init(x:g.right.maxX+1,y:y), open:open), .outside)
+            }
+            let action = CGPoint(x:g.expanded.midX, y:g.expanded.minY + 26)
+            XCTAssertEqual(g.zone(at:action,open:open), open ? .body : .outside)
+        }
+    }
+
+    func testActivityGeometryAvoidsSystemIslandAndFullScreenRequiresIntent() throws {
+        let g = try XCTUnwrap(ActivityGeometry(metrics: metrics(island:true), placement:.automatic))
+        XCTAssertFalse(g.attached)
+        XCTAssertTrue(g.systemIsland)
+        XCTAssertLessThan(g.compact.maxY,metrics().visibleFrame.maxY)
+        XCTAssertTrue(HotZoneAvailabilityPolicy.isEnabled(panelVisible:false,hasPhysicalNotch:true,fullScreenState:.fullScreen, manualEntryInFullScreen:true))
+        XCTAssertFalse(HotZoneAvailabilityPolicy.isEnabled(panelVisible:false,hasPhysicalNotch:true,fullScreenState:.unknown, manualEntryInFullScreen:true))
+        XCTAssertFalse(HotZoneAvailabilityPolicy.isEnabled(panelVisible:false,hasPhysicalNotch:false,fullScreenState:.fullScreen, manualEntryInFullScreen:true))
+    }
+
     func testCameraPullOnlyRoutesOnceOnRelease() throws {
         let origin = try XCTUnwrap(PanelGeometry.physicalNotchFrame(for: metrics()))
         let start = CGPoint(x: origin.midX, y: origin.midY)
         for primary in PanelSlot.allCases {
             var pull = PanelEntryPull(origin: origin, visible: display, start: start, primary: primary, menu: false)
             XCTAssertEqual(Set(pull.slots).count, 3)
-            XCTAssertEqual(pull.slots[1], primary)
+            XCTAssertFalse(pull.slots.contains(primary))
             XCTAssertEqual(pull.release(at: start), primary)
             XCTAssertFalse(pull.engaged)
             for i in [0, 1, 2, 1] {
@@ -32,7 +62,7 @@ final class PanelLayoutTests: XCTestCase {
         }
     }
 
-    func testPulledMenuLayoutsAvoidScreenEdgesAndRespectTheDefault() {
+    func testPulledMenuLayoutsAvoidScreenEdgesAndKeepTheSameLeftToRightOrder() {
         for dx in [CGFloat(-1440), 0, 1920] {
             let screen = CGRect(x: dx, y: 66, width: 1440, height: 800)
             for offset in [CGFloat(14), 109, 520, 1260, 1371, 1426] {
@@ -41,7 +71,10 @@ final class PanelLayoutTests: XCTestCase {
                 var pull = PanelEntryPull(origin: item, visible: screen, start: start, primary: .fileShelf, menu: true)
                 XCTAssertTrue(screen.contains(pull.frame))
                 XCTAssertLessThan(pull.frame.maxY, item.minY)
-                XCTAssertEqual(pull.release(at: CGPoint(x: item.midX, y: pull.frame.midY)), .fileShelf)
+                XCTAssertEqual(pull.slots, [.inspiration, .clipboard, .prompts])
+                XCTAssertEqual(pull.release(at: start), .fileShelf)
+                let straight = pull.release(at: CGPoint(x: item.midX, y: pull.frame.midY))
+                XCTAssertTrue(pull.slots.contains { $0 == straight })
                 for i in pull.slots.indices {
                     let cell = pull.cell(i)
                     XCTAssertEqual(pull.release(at: CGPoint(x: cell.midX, y: cell.midY)), pull.slots[i])
@@ -76,7 +109,7 @@ final class PanelLayoutTests: XCTestCase {
         let start = CGPoint(x: origin.midX, y: origin.midY)
         var pull = PanelEntryPull(origin: origin, visible: display, start: start, primary: .inspiration, menu: false)
         let seam = pull.cell(0).maxX, y = pull.cell(0).midY
-        XCTAssertEqual(pull.slots, [.inspirationLibrary, .inspiration, .clipboard])
+        XCTAssertEqual(pull.slots, [.fileShelf, .clipboard, .prompts])
         pull.track(CGPoint(x: seam - 19, y: y))
         XCTAssertEqual(pull.selection, 0)
         pull.track(CGPoint(x: seam + 3, y: y))

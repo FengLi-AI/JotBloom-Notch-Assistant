@@ -70,7 +70,10 @@ struct StudioHeader: View {
     private var home: Bool { !inSettings && state.selectedTab == .inspiration && !state.fileShelfPreview }
     private var inSettings: Bool { state.isSettingsOpen && !state.fileShelfPreview }
     private var searching: Bool { !inSettings && state.selectedTab == .globalSearch }
-    private var previous: PanelTab { searching ? state.searchOrigin ?? .inspiration : .inspiration }
+    private var previous: PanelTab {
+        if state.selectedTab == .mirror { return state.returnAfterMirror }
+        return searching ? state.searchOrigin ?? .inspiration : .inspiration
+    }
     private var title: String {
         if !inSettings, let detailBack { return detailBack.name }
         let tab = inSettings ? state.selectedTab : previous
@@ -128,7 +131,9 @@ struct StudioHeader: View {
                                 .foregroundStyle(StudioPalette.signal).padding(.horizontal, 13).frame(height: 32)
                         }.buttonStyle(StudioPress(radius: 16))
                     } else {
-                        more
+                        more.overlay(alignment: .topTrailing) {
+                            ActivityDot(center: state.activities).offset(x: -3, y: 4).allowsHitTesting(false)
+                        }
                         Button {
                             if state.canPark { state.onPark?() }
                             else { state.onDismissPanel?() }
@@ -154,6 +159,9 @@ struct StudioHeader: View {
                 Button {
                     if let tab = PanelTab(rawValue: item.rawValue) { select(tab) }
                 } label: { Label(item.studioTitle, systemImage: item.studioSymbol) }
+                if item == .chat {
+                    Button { select(.mirror) } label: { Label("镜子", systemImage: "camera") }
+                }
             }
             Divider()
             Button { state.onOpenTasks?() } label: { Label("任务与提醒", systemImage: "checklist") }
@@ -170,6 +178,9 @@ struct StudioHeader: View {
 
     private var more: some View {
         Menu {
+            if state.selectedTab != .mirror {
+                Button { state.activities.openInbox() } label: { Label("最近动态", systemImage: "bell") }
+            }
             Button { state.onOpenTasks?() } label: { Label("任务与提醒", systemImage: "checklist") }
             Button { state.pinned.toggle() } label: {
                 Label(state.pinned ? "取消固定" : "固定在最前", systemImage: state.pinned ? "pin.slash" : "pin")
@@ -290,6 +301,10 @@ struct StudioStrip: View {
                     } else if home && draft.canSave {
                         StudioTool(title: "直接保存灵感", symbol: "checkmark", active: true, size: 32) {
                             if !state.draftCursor.composing { draft.save() }
+                        }
+                    } else if state.activityPending {
+                        StudioTool(title: "最近动态", symbol: "bell.fill", active: true, size: 32) {
+                            state.activities.openInbox()
                         }
                     } else if state.assistantNeedsAttention {
                         StudioTool(title: "查看待处理任务", symbol: "checklist", active: true, size: 32) { state.onOpenTasks?() }
@@ -534,9 +549,9 @@ private struct StudioPull: NSViewRepresentable {
             if action != nil, camera == nil { addCursorRect(bounds, cursor: sensor ? .pointingHand : .resizeUpDown) }
         }
         override func mouseDown(with event: NSEvent) {
-            // Do not turn the second half of a double click into the
-            // opposite command when the target changes underneath it.
-            guard !sensor || event.clickCount == 1 else { origin = nil; return }
+            // The physical notch is one persistent toggle across both windows.
+            // Keep the separate double-click guard on parked strip handles.
+            guard origin == nil, !sensor || camera != nil || event.clickCount == 1 else { return }
             origin = window?.convertPoint(toScreen: event.locationInWindow)
             dragged = false
         }
@@ -560,10 +575,13 @@ private struct StudioPull: NSViewRepresentable {
             action?()
         }
         override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil, origin != nil && dragged {
+            if newWindow == nil, origin != nil {
                 origin = nil
-                let release = follow
-                DispatchQueue.main.async { release?(.zero, true) }
+                if dragged {
+                    let release = follow
+                    DispatchQueue.main.async { release?(.zero, true) }
+                }
+                dragged = false
             }
             super.viewWillMove(toWindow: newWindow)
         }

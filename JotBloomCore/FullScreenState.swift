@@ -29,10 +29,11 @@ public enum HotZoneAvailabilityPolicy {
     public static func isEnabled(
         panelVisible: Bool,
         hasPhysicalNotch: Bool,
-        fullScreenState: FrontmostFullScreenState
+        fullScreenState: FrontmostFullScreenState,
+        manualEntryInFullScreen: Bool = false
     ) -> Bool {
         // A hidden panel must not create an invisible entry point on a non-notch display.
         // The physical notch remains clickable both before and after opening the panel.
-        return hasPhysicalNotch && fullScreenState == .windowed
+        return hasPhysicalNotch && (fullScreenState == .windowed || (manualEntryInFullScreen && fullScreenState == .fullScreen))
     }
 }

@@ -9,7 +9,7 @@ extension PreviewWorkspace {
     /// Intentionally absent from the normal release. The preview cannot supply
     /// another location or a model to this installer.
     public func installExamplesIfNew() async throws -> Bool {
-        guard self == .polish, Bundle.main.bundleIdentifier == rawValue else {
+        guard self == .polish || self == .lab, Bundle.main.bundleIdentifier == rawValue else {
             throw SettingsError.unavailableDirectory
         }
         let support = try FileManager.default.url(for: .applicationSupportDirectory,
@@ -23,7 +23,7 @@ extension PreviewWorkspace {
     /// individual items or even every table will never trigger another import.
     @discardableResult
     func installExamplesIfNew(in support: URL) async throws -> Bool {
-        guard self == .polish else { throw SettingsError.unavailableDirectory }
+        guard self == .polish || self == .lab else { throw SettingsError.unavailableDirectory }
         let root = try prepare(in: support)
         let files = FileManager.default
         guard try files.contentsOfDirectory(atPath: root.path) == [".studio-workspace"] else { return false }

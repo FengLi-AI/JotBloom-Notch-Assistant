@@ -4,10 +4,7 @@ import SwiftUI
 struct AboutSettingsView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.isStudio) private var studio
-    @State private var checking = false
-    @State private var message = "点击检查是否有新版本。"
-    @State private var available: AvailableRelease?
-    @State private var checkTask: Task<Void, Never>?
+    @ObservedObject private var updater = StudioUpdater.shared
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
     private let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "未知"
 
@@ -24,39 +21,40 @@ struct AboutSettingsView: View {
                     BloomActionLabel(title: "萌生 · JotBloom", symbol: "leaf").font(BloomTypography.font(22, role: .label))
                         .foregroundStyle(BloomTheme.text)
                 }
-                Text("给闪过的想法，一点空间。")
-                    .font(BloomTypography.font(16, role: .label)).bloomLinkTone()
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("记下来，然后继续手头的事。")
-                    .font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
-                Button("产品官网 ↗") { visit("https://fengli-ai.github.io/JotBloom-Notch-Assistant/") }
-                    .buttonStyle(BloomButtonStyle())
-            }
-            card {
+                HStack(spacing: 8) {
 #if JOTBLOOM_POLISH
-                Text("萌生 2.0 精修版").font(BloomTypography.font(13, role: .label))
-                Text("此版本使用独立资料库。首次打开时提供的剪贴板内容、文件和对话均为本地示例，删除后不会自动补回。")
-                    .font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("基础版本 \(version) · 构建号 \(build)").font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
-#else
-                Text("版本 \(version)").font(BloomTypography.font(13, role: .label))
-                Text("构建号 \(build)").font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
-                HStack(spacing: 10) {
-                    Button(checking ? "正在检查…" : "检查最新版本") { check() }
-                        .disabled(checking).buttonStyle(BloomButtonStyle())
-                    if checking { ProgressView().controlSize(.small).accessibilityLabel("正在检查最新版本") }
-                    if let available {
-                        Button("查看新版本 ↗") { openURL(available.pageURL) }.buttonStyle(BloomButtonStyle())
-                    }
-                }
-                Text(message).font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("检查时连接 GitHub；下载后由你安装。")
-                    .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
-                Button("打开版本页面 ↗") { openURL(ReleaseChecker.releasesURL) }.buttonStyle(BloomButtonStyle())
+                    Text(BloomInstall.workspace == .lab ? "联动体验版" : "2.0 精修版")
+                        .font(.system(size: 12.5, weight: .semibold)).bloomLinkTone()
 #endif
+                    Text("版本 \(version) · 构建号 \(build)").font(BloomTypography.font(11.5)).foregroundStyle(BloomTheme.muted)
+                    Spacer()
+                    Button("产品官网 ↗") { visit("https://fengli-ai.github.io/JotBloom-Notch-Assistant/") }
+                        .font(.system(size: 12)).buttonStyle(.plain).bloomLinkTone()
+                }
+                Divider()
+                Toggle("每天检查更新", isOn: Binding(get: { updater.daily }, set: updater.setDaily))
+                    .font(BloomTypography.font(13, role: .label)).toggleStyle(.switch).controlSize(.small)
+                Text("仅检查 GitHub 正式发布页。确认下载后，校验通过会自动打开安装包。")
+                    .font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button(updater.checking ? "正在检查…" : "检查最新版本") { updater.check() }
+                        .disabled(updater.checking).buttonStyle(BloomButtonStyle())
+                    if updater.latest != nil {
+                        Button("查看更新") { updater.present() }.buttonStyle(BloomButtonStyle())
+                    }
+                    Button("发布页 ↗") { openURL(ReleaseChecker.releasesURL) }.buttonStyle(BloomButtonStyle())
+                }
+                if !updater.message.isEmpty {
+                    Text(updater.message).font(BloomTypography.font(11)).foregroundStyle(BloomTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+#if JOTBLOOM_POLISH
+            Text("独立资料库。首次提供的剪贴板、文件和对话都是本地示例，清空后不会自动补回。")
+                .font(BloomTypography.font(12)).foregroundStyle(BloomTheme.muted)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
+#endif
             card {
                 Text("作者").font(BloomTypography.font(13, role: .label))
                 Text("李烽立｜Li Fengli").font(BloomTypography.font(13))
@@ -68,29 +66,8 @@ struct AboutSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onDisappear { checkTask?.cancel(); checkTask = nil; checking = false }
     }
 
-    private func check() {
-        guard !checking else { return }
-        checking = true; available = nil; message = "正在获取最新版本…"
-        checkTask = Task { @MainActor in
-            do {
-                guard let current = ReleaseVersion(version) else { throw ReleaseCheckError.invalidCurrentVersion }
-                let latest = try await ReleaseChecker().check()
-                guard !Task.isCancelled else { return }
-                if let latest {
-                    if latest.version > current {
-                        available = latest; message = "发现新版本 v\(latest.version.description)。"
-                    } else { message = "当前已是最新版本（v\(version)）。" }
-                } else { message = "暂未找到可用的新版本，可打开版本页面查看。" }
-            } catch {
-                guard !Task.isCancelled else { return }
-                message = "暂时无法检查更新，请检查网络后重试，或打开版本页面查看。"
-            }
-            checking = false
-        }
-    }
     private func visit(_ address: String) { if let url = URL(string: address) { openURL(url) } }
     private func contact(_ label: String, _ value: String, url: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {

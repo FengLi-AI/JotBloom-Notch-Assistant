@@ -73,7 +73,7 @@ public enum ChatContext {
         guard !model.isEmpty else { throw SettingsError.missingModel }
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !key.contains("\n"), !key.contains("\r") else { throw SettingsError.missingKey }
         var body: [String: Any] = ["model": model, "messages": messages, "temperature": 0.8, "max_tokens": 2048, "stream": true]
-        if URL(string: base)?.host?.lowercased() == "api.deepseek.com", model.lowercased().hasPrefix("deepseek-v4-") { body["thinking"] = ["type": "disabled"] }
+        ModelRequestOptions.apply(to: &body, baseURL: base, model: model)
         var request = URLRequest(url: URL(string: base + "/chat/completions")!)
         request.httpMethod = "POST"; request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

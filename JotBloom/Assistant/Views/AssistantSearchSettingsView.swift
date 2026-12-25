@@ -6,6 +6,8 @@ struct AssistantSearchSettingsView: View {
     @ObservedObject var settings: AssistantAgentSettings
     var pinned: AssistantSearchEngine?
     var interaction: ((Bool) -> Void)?
+    var onKeyEditing: ((Bool) -> Void)?
+    @FocusState private var keyFocused: Bool
     @State private var draft = ""
     @State private var status = ""
     @State private var preview: [AssistantSearchHit] = []
@@ -23,6 +25,9 @@ struct AssistantSearchSettingsView: View {
                 }.disabled(busy)
             }
             SecureField("搜索服务的 API Key", text: $draft).textFieldStyle(.roundedBorder).disabled(busy)
+                .focused($keyFocused)
+                .onChange(of: keyFocused) { if $0 { onKeyEditing?(true) } }
+                .onChange(of: draft.isEmpty) { if !$0 { onKeyEditing?(true) } }
             HStack {
                 Button("保存 Key") {
                     let key = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -69,6 +74,7 @@ struct AssistantSearchSettingsView: View {
         .task(id: engine) {
             let selected = engine
             draft = ""; status = ""; preview = []
+            onKeyEditing?(keyFocused)
             guard let store = coordinator.searchCredentials[selected] else { status = "当前环境未连接搜索设置。"; return }
             do {
                 let saved = try await store.readWithoutInteraction(.main) != nil
@@ -84,7 +90,7 @@ struct AssistantSearchSettingsView: View {
         interaction?(true)
         Task {
             defer { busy = false; interaction?(false) }
-            do { status = try await operation(store); draft = "" }
+            do { status = try await operation(store); draft = ""; onKeyEditing?(false) }
             catch { status = error.localizedDescription }
         }
     }

@@ -87,7 +87,11 @@ final class PanelGeometryTests: XCTestCase {
             statusBarThickness: 24
         )
 
-        let frame = try XCTUnwrap(PanelGeometry.hotZoneFrame(for: metrics))
+        let frame = try XCTUnwrap(PanelGeometry.physicalNotchFrame(for: metrics))
+        let target = try XCTUnwrap(PanelGeometry.hotZoneFrame(for: metrics))
+        XCTAssertEqual(target, CGRect(x: 748, y: 969, width: 174, height: 37))
+        XCTAssertEqual(target.midX, frame.midX)
+        XCTAssertTrue(frame.contains(target))
 
         XCTAssertEqual(PanelGeometry.notchWidth(for: metrics), 175, accuracy: 0.001)
         XCTAssertEqual(frame.minX, 747.5, accuracy: 0.001)
@@ -96,6 +100,24 @@ final class PanelGeometryTests: XCTestCase {
         XCTAssertEqual(frame.height, 37, accuracy: 0.001)
         XCTAssertEqual(frame.midX, screen.midX, accuracy: 0.001)
         XCTAssertEqual(frame.maxY, screen.maxY, accuracy: 0.001)
+    }
+
+    func testFractionalNotchReceiverNeverStealsMenuBarPixelsOnEitherDisplay() throws {
+        for offset: CGFloat in [0, -1512, 1512] {
+            let camera = CGRect(x: offset + 663.5, y: 950, width: 185, height: 32)
+            let target = try XCTUnwrap(PanelGeometry.notchWindowFrame(inside: camera))
+            XCTAssertEqual(target, CGRect(x: offset + 664, y: 950, width: 184, height: 32))
+            XCTAssertEqual(target.midX, camera.midX)
+            XCTAssertEqual(target.maxY, camera.maxY)
+            XCTAssertTrue(camera.contains(target))
+            XCTAssertEqual(PanelGeometry.notchWindowFrame(inside: target), target)
+            XCTAssertTrue(HotZoneClickPolicy.contains(.init(x: target.minX, y: camera.maxY), in: target))
+            XCTAssertTrue(HotZoneClickPolicy.contains(.init(x: target.maxX - 0.5, y: camera.minY), in: target))
+            XCTAssertFalse(HotZoneClickPolicy.contains(.init(x: camera.minX - 0.5, y: camera.maxY), in: target))
+            XCTAssertFalse(HotZoneClickPolicy.contains(.init(x: camera.maxX, y: camera.maxY), in: target))
+        }
+        XCTAssertNil(PanelGeometry.notchWindowFrame(inside: .zero))
+        XCTAssertNil(PanelGeometry.notchWindowFrame(inside: CGRect(x: 1.1, y: 0, width: 0.7, height: 20)))
     }
 
     func testCurrentMacBookAirMetricsProduceExactPhysicalNotchFrame() {

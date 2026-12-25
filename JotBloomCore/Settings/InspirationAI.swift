@@ -62,11 +62,19 @@ struct AIJSONTask: Sendable {
                 let (data, status) = try await transport.send(request)
                 try Task.checkCancellation()
                 guard (200...299).contains(status) else { throw SettingsError.http(status) }
-                guard data.count <= 262144, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                guard data.count <= 262_144 else { throw SettingsError.responseTooLarge }
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let choice = (json["choices"] as? [[String: Any]])?.first,
-                      choice["finish_reason"] as? String == "stop",
                       let message = choice["message"] as? [String: Any],
-                      message["tool_calls"] == nil, message["function_call"] == nil else { throw SettingsError.responseInvalid }
+                      message["role"] as? String == "assistant",
+                      message["tool_calls"] == nil || message["tool_calls"] is NSNull,
+                      message["function_call"] == nil || message["function_call"] is NSNull else {
+                    throw SettingsError.responseInvalid
+                }
+                // A truncated classification must never trigger a tool. Report
+                // it separately so one short answer doesn't abort all ten probes.
+                if choice["finish_reason"] as? String == "length" { throw SettingsError.responseTruncated }
+                guard choice["finish_reason"] as? String == "stop" else { throw SettingsError.responseInvalid }
                 return try ShortModelTask.assistantText(in: json)
             } catch {
                 try Task.checkCancellation()

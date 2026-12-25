@@ -5,12 +5,15 @@ private actor SelfCheckTransport: ConnectionTransport {
     var requests: [URLRequest] = []
     let replies: [String]
     let status: Int
-    init(_ replies: [String], status: Int = 200) { self.replies = replies; self.status = status }
+    let truncated: Int?
+    init(_ replies: [String], status: Int = 200, truncated: Int? = nil) {
+        self.replies = replies; self.status = status; self.truncated = truncated
+    }
     func send(_ request: URLRequest) async throws -> (Data, Int) {
         let index = requests.count
         requests.append(request)
         let reply = index < replies.count ? replies[index] : "unexpected"
-        let body: [String: Any] = ["choices": [["message": ["role": "assistant", "content": reply], "finish_reason": "stop"]]]
+        let body: [String: Any] = ["choices": [["message": ["role": "assistant", "content": reply], "finish_reason": index == truncated ? "length" : "stop"]]]
         return (try JSONSerialization.data(withJSONObject: body), status)
     }
 }
@@ -88,6 +91,17 @@ final class ModelSelfCheckTests: XCTestCase {
         XCTAssertEqual(low.correctIntents, 3)
         XCTAssertEqual(low.validResponses, 10)
         XCTAssertEqual(low.rating, .unsuitable)
+    }
+
+    func testOneTruncationIsScoredAsAFailedSampleWithoutAbortingTheCheck() async throws {
+        let transport = SelfCheckTransport(replies, truncated: 0)
+        let result = try await ModelSelfCheck(transport: transport).run(configuration: config, key: "fixture")
+        let requests = await transport.requests
+        XCTAssertEqual(requests.count, 10)
+        XCTAssertEqual(result.validResponses, 9)
+        XCTAssertEqual(result.correctIntents, 5)
+        XCTAssertEqual(result.correctActions, 3)
+        XCTAssertEqual(result.failures, ["解释概念 · 达到输出上限"])
     }
 
     func testConnectionErrorAbortsWithoutVerdictAndCancelStopsBeforeNextRequest() async throws {

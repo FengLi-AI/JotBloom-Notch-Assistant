@@ -4,7 +4,7 @@ set -euo pipefail
 umask 022
 export COPYFILE_DISABLE=1
 app_name='萌生｜JotBloom.app'
-package_name='JotBloom-1.2.1-universal.dmg'
+package_name='JotBloom-1.3.0-universal.dmg'
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 output_dir="${1:?Usage: bash scripts/package-preview.sh NEW_ABSOLUTE_OUTPUT_DIRECTORY}"
 case "$output_dir" in /*) ;; *) echo 'Output must be an absolute path.' >&2; exit 2;; esac
@@ -17,11 +17,11 @@ mount_dir="$(mktemp -d /tmp/jotbloom-release-mount.XXXXXX)"
 mounted=0
 cleanup() { if [ "$mounted" -eq 1 ]; then hdiutil detach "$mount_dir" >/dev/null || true; fi; }
 trap cleanup EXIT
-echo 'Building v1.2.1 (1.2.1 build 1201); does not publish automatically.'
+echo 'Building v1.3.0 (1.3.0 build 1300); does not publish automatically.'
 xcodebuild -project "$project_dir/JotBloom.xcodeproj" -scheme JotBloom \
   -configuration Release -destination 'generic/platform=macOS' -derivedDataPath "$build_dir" \
   ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- \
-  MARKETING_VERSION=1.2.1 CURRENT_PROJECT_VERSION=1201 build > "$output_dir/build.log" 2>&1
+  MARKETING_VERSION=1.3.0 CURRENT_PROJECT_VERSION=1300 build > "$output_dir/build.log" 2>&1
 app="$build_dir/Build/Products/Release/$app_name"
 codesign --verify --deep --strict --verbose=2 "$app" > "$output_dir/signature.log" 2>&1
 lipo -archs "$app/Contents/MacOS/JotBloom" > "$output_dir/architectures.txt"
@@ -44,8 +44,8 @@ test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' "$mount_dir/$app_
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleName' "$mount_dir/$app_name/Contents/Info.plist")" = '萌生｜JotBloom'
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIconFile' "$mount_dir/$app_name/Contents/Info.plist")" = 'AppIcon.icns'
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$mount_dir/$app_name/Contents/Info.plist")" = 'com.jotbloom.mengsheng'
-test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$mount_dir/$app_name/Contents/Info.plist")" = '1.2.1'
-test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mount_dir/$app_name/Contents/Info.plist")" = '1201'
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$mount_dir/$app_name/Contents/Info.plist")" = '1.3.0'
+test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mount_dir/$app_name/Contents/Info.plist")" = '1300'
 if /usr/libexec/PlistBuddy -c 'Print JotBloomPreviewEnvironment' "$mount_dir/$app_name/Contents/Info.plist" >/dev/null 2>&1; then
   echo 'Unexpected candidate preview configuration in production app.' >&2; exit 1
 fi

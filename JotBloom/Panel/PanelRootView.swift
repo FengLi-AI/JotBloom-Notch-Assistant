@@ -89,7 +89,7 @@ struct PanelRootView: View {
         .environment(\.bloomKeyboardNavigation, panelState.keyboardNavigation)
         .onChange(of: panelState.selectedTab) { tab in
             switch tab {
-            case .fileShelf: break
+            case .mirror, .fileShelf: break
             case .inspiration:
                 inspirationViewModel.requestInputFocus()
             case .clipboard:
@@ -131,6 +131,8 @@ struct PanelRootView: View {
                     inputHeight: panelState.inputHeight,
                     isExpanded: panelState.isExpanded
                 )
+            case .mirror:
+                StudioMirror(model: panelState.mirror, state: panelState)
             case .fileShelf: EmptyView()
             case .clipboard:
                 ClipboardHistoryView(viewModel: clipboardViewModel, promptModel: promptModel,
@@ -217,7 +219,7 @@ struct PanelRootView: View {
                 panelState.insertion == nil && !panelState.fileShelfPreview &&
                 !(inspirationViewModel.feedback?.savedID != nil && inspirationViewModel.text.isEmpty)
             let sharedGrip = exchanging && panelState.anchor != .notch
-            studioBody
+            studioBody(content: CGSize(width: size.width, height: max(1, size.height - cap)))
                 .frame(width: size.width, height: max(1, size.height - cap))
                 .modifier(StudioArrival(scene: scene, enabled: panelState.isPresented &&
                     !panelState.reducesMotion && !folding && !panelState.fileShelfPreview))
@@ -285,6 +287,10 @@ struct PanelRootView: View {
                     .allowsHitTesting(!parked && !shelfConfirmation)
                     .accessibilityHidden(parked || shelfConfirmation)
             }
+            if !parked {
+                ActivityInbox(center: panelState.activities, capHeight: cap)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+            }
             StudioDropHeader(drop: panelState.drop,
                              camera: panelState.anchor == .notch ? panelState.notchWidth : 0,
                              reduced: panelState.reducesMotion)
@@ -323,7 +329,7 @@ struct PanelRootView: View {
         if panelState.isSettingsOpen { settingsModel?.reopenOnboarding() }
     }
 
-    @ViewBuilder private var studioBody: some View {
+    @ViewBuilder private func studioBody(content: CGSize) -> some View {
         if panelState.isSettingsOpen && !panelState.fileShelfPreview {
             if panelState.showingIntro, let settingsModel {
                 StudioWelcome(model: settingsModel, anchor: panelState.anchor) {
@@ -339,10 +345,14 @@ struct PanelRootView: View {
                 onSelectTab(.inspirationLibrary)
                 if panelState.selectedTab == .inspirationLibrary { onOpenLibraryInspiration(id) }
             }, cursor: panelState.draftCursor)
-        } else {
+        } else if panelState.selectedTab == .mirror && !panelState.fileShelfPreview {
+            let margin = MirrorFraming.margins(content: content, attached: panelState.anchor == .notch)
             routedContent
-                .padding(.horizontal, 12)
-                .padding(.bottom, 11)
+                .padding(.horizontal, margin.side)
+                .padding(.top, margin.top)
+                .padding(.bottom, MirrorFraming.bottomInset)
+        } else {
+            routedContent.padding(.horizontal, 12).padding(.bottom, 11)
         }
     }
 

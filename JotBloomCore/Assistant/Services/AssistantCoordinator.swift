@@ -460,9 +460,9 @@ public final class AssistantCoordinator: ObservableObject {
         await reminders.refresh()
     }
     public func pendingReminders() async throws -> [AssistantReminder] { try await store.assistantReminders() }
-    public func resolveReminders(_ ids: [String], snooze: Bool) async throws {
+    public func resolveReminders(_ ids: [String], snooze: Bool, snoozeMinutes: Int = 60) async throws {
         try beginOperation(); defer { endOperation() }
-        try await store.resolveAssistantReminders(ids: ids, snooze: snooze, now: Int64(Date().timeIntervalSince1970 * 1000))
+        try await store.resolveAssistantReminders(ids: ids, snooze: snooze, now: Int64(Date().timeIntervalSince1970 * 1000), snoozeMinutes: snoozeMinutes)
         try await reload(); await reminders.refresh()
     }
     private func prepareReminderEdit(turn: ChatTurn, command: ReminderCommand, selection: AssistantTask? = nil) async throws -> PreparedReminderEdit? {

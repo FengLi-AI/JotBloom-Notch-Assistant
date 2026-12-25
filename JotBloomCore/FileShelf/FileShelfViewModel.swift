@@ -9,6 +9,7 @@ public final class FileShelfViewModel: ObservableObject {
     @Published public var feedback: String? { didSet { lastImport = nil } }
     /// Retain the complete breakdown for diagnostics and the classic interface.
     /// A compact receipt only reports counts that help with the next action.
+    public var onImported: (Int) -> Void = { _ in }
     private var lastImport: (added: Int, existing: Int, failed: Int, reason: String?)?
     public var shelfReceipt: String? {
         guard let lastImport else { return feedback }
@@ -122,6 +123,7 @@ public final class FileShelfViewModel: ObservableObject {
         selection = ids; for id in ids { problems[id] = nil }
         feedback = "新增 \(newCount) 项 · 重复 \(repeated) 项 · 失败 \(failed) 项" + (failed > 0 ? "：\(reason ?? "无法访问")" : "")
         lastImport = (newCount, repeated, failed, reason)
+        if newCount > 1 { onImported(newCount) }
         return failed == 0
     }
     public func move(_ ids: Set<UUID>, before target: UUID?) async {

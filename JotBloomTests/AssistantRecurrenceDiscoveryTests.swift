@@ -42,6 +42,41 @@ final class AssistantRecurrenceDiscoveryTests: XCTestCase {
         return task.id
     }
 
+    @MainActor func testIncompleteSeriesCannotBlockOtherRemindersAndRecoveryDoesNotDuplicate() async throws {
+        struct Clock: AssistantClock { var now: Date }
+        let first = ms("2026-11-06T17:00")
+        let broken = try await schedule(.init(frequency: .daily, time: "17:00", count: 2), first: first)
+        let working = try await schedule(.init(frequency: .daily, time: "17:00"), first: first)
+        let plan = try await store.assistantTask(id: broken)?.plan
+        let original = try JotBloomStore.assistantJSON(XCTUnwrap(plan))
+        func setPlan(_ json: String?) throws {
+            try store.performSync { db in
+                let update = try db.prepare("UPDATE assistant_tasks SET plan_json=? WHERE id=?", operation: "test_series_plan")
+                try update.bind(json, at: 1)
+                try update.bind(broken, at: 2)
+                try update.executeDone()
+            }
+        }
+        try setPlan(nil)
+        let scheduler = ReminderScheduler(store: store, clock: Clock(now: date("2026-11-06T17:01")))
+        defer { scheduler.stop() }
+        var warnings = 0, delivered: [String] = []
+        scheduler.onIncompleteSeries = { warnings += 1 }
+        scheduler.onDue = { values, _ in delivered.append(contentsOf: values.map(\.taskID)) }
+        await scheduler.start()
+        await scheduler.refresh()
+        XCTAssertEqual(warnings, 1)
+        XCTAssertEqual(delivered, [working])
+        let before = try await store.assistantReminders()
+        XCTAssertEqual(before.filter { $0.taskID == broken && $0.state == "pending" }.map(\.fireAt), [first])
+        try setPlan(original)
+        await scheduler.refresh()
+        await scheduler.refresh(missed: true)
+        XCTAssertEqual(delivered, [working, broken])
+        let after = try await store.assistantReminders()
+        XCTAssertEqual(after.filter { $0.state == "pending" }.map(\.fireAt), Array(repeating: ms("2026-11-07T17:00"), count: 2))
+    }
+
     func testLateDeliveryMergeFinalCountRestartAndAck() async throws {
         let friday = ms("2026-11-06T17:00")
         let id = try await schedule(.init(frequency: .weekly, weekdays: [5], time: "17:00", count: 4), first: friday)

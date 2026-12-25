@@ -53,7 +53,17 @@ final class SettingsViewModel: ObservableObject {
     @Published var mainModel: String
     @Published var auxiliaryURL: String
     @Published var auxiliaryModel: String
+    enum KeyExit { case done, section(String) }
+    @Published var keyExit: KeyExit?
     @Published var keyInputs: [ModelSlot: String] = [:]
+    var pendingKeys: [ModelSlot] {
+        ModelSlot.allCases.filter { !(keyInputs[$0] ?? "").isEmpty }
+    }
+    func allowLeavingKeys(_ target: KeyExit) -> Bool {
+        guard !pendingKeys.isEmpty else { return true }
+        keyExit = target
+        return false
+    }
     @Published private(set) var keyMasks: [ModelSlot: String] = [:]
     @Published private(set) var connectionStatus: [ModelSlot: String] = [:]
     @Published private(set) var testing: Set<ModelSlot> = []
@@ -214,6 +224,7 @@ final class SettingsViewModel: ObservableObject {
     func markExistingUser() { value.onboardingSeen = true; persist() }
 
     func configurationEdited() {
+        if keyExit != nil { keyExit = nil }
         if mainURL != value.main.baseURL || mainModel != value.main.model { onMainAIConfigurationChanged?() }
         onAIConfigurationChanged?(); cancelTests(); connectionStatus.removeAll()
     }
@@ -225,36 +236,121 @@ final class SettingsViewModel: ObservableObject {
     }
     func setAuxiliaryUsesMain(_ shared: Bool) {
         guard !busy else { return }
+        guard !shared || (pendingKeys.contains(.auxiliary) == false && changedServer(.auxiliary) == nil) else {
+            feedback = "请先保存或还原辅助模型的修改。"
+            return
+        }
         value.auxiliaryUsesMain = shared; persist(); configurationEdited()
+    }
+    private func modelDraft(_ slot: ModelSlot) throws -> ModelConfiguration {
+        let url = (slot == .main ? mainURL : auxiliaryURL).trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (slot == .main ? mainModel : auxiliaryModel).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ModelConfiguration(baseURL: url.isEmpty ? "" : try ModelEndpoint.normalize(url), model: model)
+    }
+    func changedServer(_ slot: ModelSlot) -> String? {
+        persistence.changedServer(slot == .main ? mainURL : auxiliaryURL, slot: slot)
+    }
+    private var serverWarning: String { "接口服务器已变更。请保存新密钥，或确认沿用原密钥。" }
+
+    func restoreProvider(_ slot: ModelSlot) {
+        if slot == .main { mainURL = value.main.baseURL; mainModel = value.main.model }
+        else { auxiliaryURL = value.auxiliary.baseURL; auxiliaryModel = value.auxiliary.model }
+        keyInputs.removeValue(forKey: slot)
+        configurationEdited()
+        if feedback == serverWarning { feedback = nil }
+    }
+
+    func discardKeyDrafts() {
+        for slot in ModelSlot.allCases where changedServer(slot) != nil { restoreProvider(slot) }
+        keyInputs.removeAll()
+        keyExit = nil
+    }
+
+    func reuseKey(_ slot: ModelSlot, for server: String) {
+        guard !busy, !readingCredential, testing.isEmpty, !pendingKeys.contains(slot),
+              changedServer(slot) == server, let draft = try? modelDraft(slot) else { return }
+        configurationEdited()
+        applyModel(draft, slot: slot)
+        feedback = "已确认在 \(server) 沿用原密钥。"
+    }
+
+    private func applyModel(_ draft: ModelConfiguration, slot: ModelSlot, keyChanged: Bool = false) {
+        let previous = slot == .main ? value.main : value.auxiliary
+        if slot == .main { mainURL = draft.baseURL; mainModel = draft.model }
+        else { auxiliaryURL = draft.baseURL; auxiliaryModel = draft.model }
+        guard previous != draft || keyChanged else { return }
+        onAIConfigurationChanged?()
+        if slot == .main { onMainAIConfigurationChanged?(); value.main = draft }
+        else { value.auxiliary = draft }
+        persist()
+        if slot == .main { onMainAIConfigurationReady?() }
+    }
+
+    // Moving the insertion point (including switching applications) is not
+    // consent to send a previously saved credential to a different server.
+    func commitOnBlur() {
+        guard !busy, ModelSlot.allCases.allSatisfy({ changedServer($0) == nil }) else { return }
+        _ = commitModelEdits()
     }
     @discardableResult
     func commitModelEdits() -> Bool {
         do {
-            let previousMain = value.main, previousAuxiliary = value.auxiliary
-            let normalizedMain = mainURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : try ModelEndpoint.normalize(mainURL)
-            let normalizedAux = auxiliaryURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : try ModelEndpoint.normalize(auxiliaryURL)
-            value.main = ModelConfiguration(baseURL: normalizedMain, model: mainModel.trimmingCharacters(in: .whitespacesAndNewlines))
-            value.auxiliary = ModelConfiguration(baseURL: normalizedAux, model: auxiliaryModel.trimmingCharacters(in: .whitespacesAndNewlines))
-            mainURL = value.main.baseURL; mainModel = value.main.model
-            auxiliaryURL = value.auxiliary.baseURL; auxiliaryModel = value.auxiliary.model
-            if previousMain != value.main || previousAuxiliary != value.auxiliary { onAIConfigurationChanged?() }
-            if previousMain != value.main { onMainAIConfigurationChanged?() }
-            persist(); if previousMain != value.main { onMainAIConfigurationReady?() }; return true
+            let main = try modelDraft(.main), auxiliary = try modelDraft(.auxiliary)
+            guard ModelSlot.allCases.allSatisfy({ changedServer($0) == nil }) else {
+                feedback = serverWarning
+                return false
+            }
+            applyModel(main, slot: .main)
+            applyModel(auxiliary, slot: .auxiliary)
+            if feedback == serverWarning { feedback = nil }
+            return true
         } catch { feedback = error.localizedDescription; return false }
     }
     // This is only session-local display information, never a reason to read Keychain.
     // On launch an existing key is unknown, not absent. Read only on explicit use.
     func keyDisplayStatus(_ slot: ModelSlot) -> String {
-        keyMasks[slot] ?? "未读取（使用时检查）"
+        pendingKeys.contains(slot) ? "新密钥尚未保存" : (keyMasks[slot] ?? "未读取（使用时检查）")
     }
-    func saveKey(_ slot: ModelSlot) {
-        guard !readingCredential, testing.isEmpty, let secret = keyInputs[slot], !secret.isEmpty else { return }
+    func saveKey(_ slot: ModelSlot) { saveKeys([slot]) }
+
+    func saveKeys(_ slots: [ModelSlot], then finish: (() -> Void)? = nil) {
+        guard !busy, !readingCredential, testing.isEmpty else { return }
+        let edits = slots.compactMap { slot -> (ModelSlot, String)? in
+            guard let secret = keyInputs[slot], !secret.isEmpty else { return nil }
+            return (slot, secret)
+        }
+        guard !edits.isEmpty else { return }
+        guard edits.allSatisfy({ $0.1.rangeOfCharacter(from: .whitespacesAndNewlines) == nil }) else {
+            feedback = "密钥中含有空格或换行，请检查后再保存。"
+            return
+        }
+        let configurations: [(ModelSlot, String, ModelConfiguration)]
+        do {
+            configurations = try edits.map { ($0.0, $0.1, try modelDraft($0.0)) }
+        } catch { feedback = error.localizedDescription; return }
         run { [self] in
-            onAIConfigurationChanged?()
-            try await credentials.write(secret, slot: slot)
-            if slot == .main { onMainAIConfigurationChanged?(); onMainAIConfigurationReady?() }
-            keyMasks[slot] = ModelEndpoint.maskedKey(secret)
-            keyInputs[slot] = ""; configurationEdited(); feedback = BloomInstall.isPreview ? "密钥已更新，退出体验版后清除。" : "密钥已保存到系统钥匙串。"
+            for (slot, secret, configuration) in configurations {
+                onAIConfigurationChanged?()
+                // Keep the old server out of background work while its Keychain
+                // entry is being replaced. A failed write keeps the old pair.
+                let previous = value
+                if changedServer(slot) != nil {
+                    if slot == .main { onMainAIConfigurationChanged?(); value.main = .init() }
+                    else { value.auxiliary = .init() }
+                }
+                do { try await credentials.write(secret, slot: slot) }
+                catch {
+                    if slot == .main { value.main = previous.main }
+                    else { value.auxiliary = previous.auxiliary }
+                    throw error
+                }
+                applyModel(configuration, slot: slot, keyChanged: true)
+                keyMasks[slot] = ModelEndpoint.maskedKey(secret)
+                if keyInputs[slot] == secret { keyInputs[slot] = "" }
+                configurationEdited()
+            }
+            feedback = BloomInstall.isPreview ? "密钥已更新，退出体验版后清除。" : "密钥已保存到系统钥匙串。"
+            if pendingKeys.isEmpty { finish?() }
         }
     }
     func removeKey(_ slot: ModelSlot) {
@@ -301,10 +397,25 @@ final class SettingsViewModel: ObservableObject {
         guard !busy, !readingCredential, testing.isEmpty else { return }
         // A capability probe only inspects the selected model. Saving settings
         // here could resume unrelated tasks waiting for a new model configuration.
-        if !checkCapability && !commitModelEdits() { return }
-        let effective = previewConfiguration(for: slot)
+        var effective = previewConfiguration(for: slot)
+        let input = keyInputs[effective.credentialSlot] ?? ""
+        let testingDraft = !input.isEmpty
+        if !testingDraft {
+            if changedServer(effective.credentialSlot) != nil {
+                connectionStatus[slot] = serverWarning
+                return
+            }
+            if !checkCapability {
+                guard commitModelEdits() else { return }
+                effective = value.resolvedConfiguration(for: slot)
+            }
+        }
         // Reject incomplete configuration before asking the system for credentials.
         do {
+            guard input.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                connectionStatus[slot] = "新密钥含有空格或换行，请检查后再测试。"
+                return
+            }
             _ = try ModelEndpoint.normalize(effective.configuration.baseURL)
             guard !effective.configuration.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SettingsError.missingModel }
         } catch {
@@ -321,8 +432,11 @@ final class SettingsViewModel: ObservableObject {
             defer { systemInteraction?(false) }
             do {
                 guard let self else { return }
-                let key = try await readTestCredential(effective.credentialSlot)
-                guard let key else { throw SettingsError.missingKey }
+                let key: String
+                if testingDraft { key = input }
+                else if let saved = try await readTestCredential(effective.credentialSlot) { key = saved }
+                else { throw SettingsError.missingKey }
+                try Task.checkCancellation()
                 let summary: String
                 if checkCapability {
                     let report = try await ModelSelfCheck().run(configuration: effective.configuration, key: key) { [weak self] index, label in
@@ -335,9 +449,9 @@ final class SettingsViewModel: ObservableObject {
                         + (result.totalTokens.map { " · \($0) tokens" } ?? " · 服务未提供用量")
                 }
                 guard revision == expected, !Task.isCancelled else { return }
-                connectionStatus[slot] = summary
+                connectionStatus[slot] = summary + (testingDraft ? " · 新密钥尚未保存" : "")
                 credentialHelp.remove(slot)
-                if !checkCapability, effective.credentialSlot == .main { onMainAIConfigurationReady?() }
+                if !testingDraft, !checkCapability, effective.credentialSlot == .main { onMainAIConfigurationReady?() }
             } catch {
                 guard let self, revision == expected, !Task.isCancelled else { return }
                 let reason = (error as? SettingsError)?.localizedDescription ?? "连接失败，请检查网络和接口配置。"
@@ -372,7 +486,7 @@ final class SettingsViewModel: ObservableObject {
         return key
     }
     func leaveSettings() {
-        cancelTests(); keyInputs.removeAll(); recordingShortcut = false
+        cancelTests(); discardKeyDrafts(); recordingShortcut = false
         _ = commitModelEdits()
     }
     private func run(maintenance: Bool = false, _ action: @escaping @MainActor () async throws -> Void) {

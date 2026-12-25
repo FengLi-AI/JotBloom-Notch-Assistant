@@ -45,17 +45,21 @@ public struct ModelSelfCheck: Sendable {
             try Task.checkCancellation()
             let start = ProcessInfo.processInfo.systemUptime
             let reply: String
+            var rejected: String?
             do {
                 reply = try await client.run(instructions: sample.instructions, content: sample.content, configuration: configuration,
                                              key: key, timeout: 60, attempts: 1, maximumOutputTokens: sample.outputLimit)
             } catch let error as SettingsError where [.responseTruncated, .emptyResponse, .reasoningOnlyResponse].contains(error) {
                 reply = ""
+                rejected = error == .responseTruncated ? "达到输出上限" :
+                    (error == .reasoningOnlyResponse ? "只返回了思考内容" : "没有返回正文")
             }
             elapsed += ProcessInfo.processInfo.systemUptime - start
             try Task.checkCancellation()
             result.estimatedTokens += ChatContext.estimate(ChatContext.productRules + "\n" + sample.instructions)
                 + ChatContext.estimate(sample.content) + ChatContext.estimate(reply)
-            sample.score(reply, into: &result)
+            if let rejected { result.failures.append(sample.label + " · " + rejected) }
+            else { sample.score(reply, into: &result) }
         }
         result.averageSeconds = elapsed / Double(Sample.all.count)
         return result

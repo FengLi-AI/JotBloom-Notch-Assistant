@@ -5,6 +5,26 @@ import JotBloomCore
 /// Runs only with an explicit output directory, against isolated preview data.
 @MainActor
 enum CompanionSmoke {
+    /// Public Debug builds do not contain the local-only smoke runners. This
+    /// probe still needs a disposable store, preferences and a Classic host.
+    static func fixture(output: String) throws -> (folder: URL, suite: String, defaults: UserDefaults) {
+        let root = try DataDirectoryResolver.validatedDebugDirectory(path: output)
+        guard let path = ProcessInfo.processInfo.environment["JOTBLOOM_DEBUG_DATA_DIRECTORY"] else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let folder = try DataDirectoryResolver.validatedDebugDirectory(path: path)
+        let suite = "JotBloom.CompanionHost." + UUID().uuidString
+        guard folder.path == root.appendingPathComponent("data").path,
+              try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty,
+              let defaults = UserDefaults(suiteName: suite) else { throw CocoaError(.fileWriteNoPermission) }
+        var configuration = AppSettings()
+        configuration.monitoringEnabled = false
+        configuration.onboardingSeen = true
+        AppSettingsStore(defaults: defaults).save(configuration)
+        PanelPreferencesStore(defaults: defaults).save(PanelPreferences(edition: .classic))
+        return (folder, suite, defaults)
+    }
+
     static func run(controller: CompanionController, context: ApplicationExtensionContext, destination: String) async {
         var checks: [[String: Any]] = []
         func check(_ name: String, _ result: Bool) { checks.append(["name": name, "passed": result]) }

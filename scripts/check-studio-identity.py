@@ -14,7 +14,7 @@ import tempfile
 products = Path(sys.argv[1]).resolve(strict=True)
 preview = sys.argv[2]
 base = "com.jotbloom.mengsheng.studio2"
-if preview != base + ".polish":
+if preview not in (base + ".polish", base + ".lab"):
     raise SystemExit("Expected the isolated preview identifier")
 root = Path(__file__).resolve().parent.parent
 delegate = (root / "JotBloom/App/AppDelegate.swift").read_text()
@@ -29,7 +29,7 @@ source += r'''
         precondition(identifier != DataDirectoryResolver.bundleIdentifier && BloomInstall.isPreview)
         precondition(BloomInstall.workspace.rawValue == CommandLine.arguments[2])
         precondition(BloomInstall.previewShortcut.isValid && BloomInstall.previewShortcut != Shortcut.standard)
-        precondition(BloomInstall.previewShortcut.label == (BloomInstall.workspace == .polish ? "⌃⌥⇧M" : "⌃⌥M"))
+        precondition(BloomInstall.previewShortcut.label == (BloomInstall.workspace == .lab ? "⌃⌥⇧L" : BloomInstall.workspace == .polish ? "⌃⌥⇧M" : "⌃⌥M"))
 #if JOTBLOOM_POLISH
         precondition(PanelPreferences().appearance == .dark && !PanelPreferences().usesDaylight)
         let _: () async throws -> Bool = PreviewWorkspace.polish.installExamplesIfNew
@@ -47,7 +47,8 @@ with tempfile.TemporaryDirectory(prefix="studio-identity-") as directory:
     swift.write_text(source)
     debug = base + ".debug"
     for flags, identifier, expected in (
-        (["JOTBLOOM_PREVIEW", "JOTBLOOM_POLISH"], preview, preview),
+        (["JOTBLOOM_PREVIEW", "JOTBLOOM_POLISH"], base + ".polish", base + ".polish"),
+        (["JOTBLOOM_PREVIEW", "JOTBLOOM_POLISH", "JOTBLOOM_LAB"], base + ".lab", base + ".lab"),
         (["JOTBLOOM_PREVIEW"], base, base),
         (["DEBUG"], debug, debug),
         (["DEBUG"], base + ".fixture", debug),

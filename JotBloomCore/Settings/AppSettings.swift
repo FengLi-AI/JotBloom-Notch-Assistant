@@ -84,6 +84,19 @@ public struct AppSettingsStore {
         }
         return value
     }
+    // The same Keychain slot outlives clearing the address field. Keep only
+    // the last server origin (no path, query or credential) in that case.
+    private func previousOrigin(_ slot: ModelSlot) -> String? {
+        let saved = defaults.dictionary(forKey: key)
+        let prefix = slot == .main ? "main" : "aux"
+        return ModelEndpoint.origin(saved?[prefix + "URL"] as? String ?? "")
+            ?? (saved?[prefix + "Origin"] as? String)
+    }
+    public func changedServer(_ address: String, slot: ModelSlot) -> String? {
+        guard let next = ModelEndpoint.origin(address),
+              let previous = previousOrigin(slot), !previous.isEmpty, previous != next else { return nil }
+        return next
+    }
     public func save(_ value: AppSettings) {
         defaults.set(["version": 1, "shortcut": (try? JSONEncoder().encode(value.shortcut)) ?? Data(),
                       "showMenuBarIcon": value.showMenuBarIcon, "monitoringEnabled": value.monitoringEnabled,
@@ -91,6 +104,8 @@ public struct AppSettingsStore {
                       "maximumDays": value.maximumDays, "maximumBytes": value.maximumBytes,
                       "mainURL": value.main.baseURL, "mainModel": value.main.model,
                       "auxURL": value.auxiliary.baseURL, "auxModel": value.auxiliary.model,
+                      "mainOrigin": value.main.baseURL.isEmpty ? previousOrigin(.main) ?? "" : "",
+                      "auxOrigin": value.auxiliary.baseURL.isEmpty ? previousOrigin(.auxiliary) ?? "" : "",
                       "auxiliaryUsesMain": value.auxiliaryUsesMain, "inspirationAIEnabled": value.inspirationAIEnabled,
                       "chatSystemPrompt": value.chatSystemPrompt] as [String: Any], forKey: key)
     }
@@ -146,6 +161,13 @@ public enum ModelEndpoint {
               !value.contains(where: { $0.isWhitespace || $0.isNewline }),
               scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)) else { throw SettingsError.invalidURL }
         return value
+    }
+    static func origin(_ raw: String) -> String? {
+        guard let normalized = try? normalize(raw), let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return nil }
+        let base = scheme + "://" + host
+        guard let port = url.port, port != (scheme == "https" ? 443 : 80) else { return base }
+        return base + ":" + String(port)
     }
     public static func maskedKey(_ key: String) -> String { key.count > 4 ? "••••" + key.suffix(4) : "••••" }
 }

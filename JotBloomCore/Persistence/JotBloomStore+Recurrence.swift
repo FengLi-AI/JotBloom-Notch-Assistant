@@ -14,6 +14,7 @@ extension JotBloomStore {
         guard try row.stepRow() else { return nil }
         guard let zone = TimeZone(identifier: row.text(at: 1)) else { throw SettingsError.responseInvalid }
         let rule = try JSONDecoder().decode(RecurrenceRule.self, from: Data(row.text(at: 0).utf8))
+        try rule.validate(in: zone)
         return Series(rule: rule, zone: zone, anchor: row.int64(at: 2), remaining: row.optionalText(at: 3).flatMap(Int.init))
     }
 

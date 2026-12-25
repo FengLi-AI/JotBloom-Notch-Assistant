@@ -81,7 +81,7 @@ class NotchDropView: NSView {
     private var wakeDelay: Task<Void, Never>?
     private var camera: StudioDrop? {
         guard !isStatusItem, headerHeight == nil, let drop = activeStudio, drop.attached(), !drop.presented(),
-              !drop.pending, !drop.hovering, !drop.receiptVisible else { return nil }
+              !drop.pending, !drop.hovering, !drop.receiptVisible, !drop.signalVisible() else { return nil }
         return drop
     }
 
@@ -101,13 +101,11 @@ class NotchDropView: NSView {
     override func mouseExited(with event: NSEvent) { reconcilePointer() }
 
     private(set) var expectingHover = false
-    private(set) var protectsClickSequence = false
 
     func resumeAfterDismissal(at point: CGPoint) {
-        guard let window, window.isVisible, press == nil, let camera,
+        guard let window, window.isVisible, press == nil,
               HotZoneClickPolicy.contains(point, in: window.frame) else { return }
-        protectsClickSequence = true
-        guard NSEvent.pressedMouseButtons == 0 else { return }
+        guard let camera, NSEvent.pressedMouseButtons == 0 else { return }
         wakeDelay?.cancel()
         wakeDelay = nil
         expectingHover = true
@@ -121,7 +119,6 @@ class NotchDropView: NSView {
         let point = location ?? NSEvent.mouseLocation
         guard press == nil, let window, window.isVisible, !isStatusItem, headerHeight == nil else { return }
         let inCamera = HotZoneClickPolicy.contains(point, in: window.frame)
-        if !inCamera { protectsClickSequence = false }
         let inside = inCamera && NSEvent.pressedMouseButtons == 0 && camera != nil
         if !inside {
             cancelHover()
@@ -163,16 +160,20 @@ class NotchDropView: NSView {
         wakeDelay?.cancel()
         wakeDelay = nil
         expectingHover = false
+        let preferences = drop.entryPreferences()
         press = PanelEntryPull(origin: captureFrame, visible: screen.visibleFrame, start: point,
-                               primary: drop.primary(), menu: isStatusItem)
-        if !isStatusItem { drop.wake.start(at: window.frame, reduced: drop.reduced()) }
+                               primary: preferences.defaultSlot, menu: isStatusItem, customSlots: preferences.customPullSlots)
+        if !isStatusItem {
+            let hasSignal = drop.signalVisible()
+            drop.reserveEntry(true)
+            drop.wake.start(at: window.frame, reduced: drop.reduced(), extended: hasSignal)
+        }
         return true
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard HotZoneClickPolicy.shouldActivate(buttonNumber: event.buttonNumber, clickCount: event.clickCount,
-                                                justDismissed: protectsClickSequence) else { return }
-        protectsClickSequence = false
+        guard press == nil, HotZoneClickPolicy.shouldActivate(buttonNumber: event.buttonNumber,
+                                                              clickCount: event.clickCount) else { return }
         if !beginEntry(event) { onActivate?() }
     }
 
@@ -183,7 +184,7 @@ class NotchDropView: NSView {
         let engaged = pull.engaged
         pull.track(pointer)
         press = pull
-        if !engaged && pull.engaged { drop.reserveEntry(true) }
+        if isStatusItem && !engaged && pull.engaged { drop.reserveEntry(true) }
         if let last, let next = pull.selection, last != next, !drop.reduced(),
            event.timestamp - lastAlignment >= 0.054 {
             lastAlignment = event.timestamp
@@ -195,12 +196,22 @@ class NotchDropView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard var pull = press else { return }
         press = nil
+        var backAtCamera = false
         defer {
-            if pull.engaged { studioDrop?.reserveEntry(false) }
-            studioDrop?.wake.hide()
+            if !isStatusItem || pull.engaged { studioDrop?.reserveEntry(false) }
+            if backAtCamera, let camera {
+                // Cancelling a pull leaves the cursor on the sensor. Collapse
+                // only the row, without waiting for another mouseEntered.
+                expectingHover = true
+                camera.wake.follow(pull, reduced: camera.reduced())
+            } else { studioDrop?.wake.hide() }
         }
-        guard let window, let drop = activeStudio, !drop.presented(),
-              let slot = pull.release(at: window.convertPoint(toScreen: event.locationInWindow)) else { return }
+        guard let window, let drop = activeStudio, !drop.presented() else { return }
+        let point = window.convertPoint(toScreen: event.locationInWindow)
+        guard let slot = pull.release(at: point) else {
+            backAtCamera = !isStatusItem && HotZoneClickPolicy.contains(point, in: window.frame)
+            return
+        }
         drop.launch(slot)
     }
 
@@ -208,7 +219,7 @@ class NotchDropView: NSView {
         if newWindow == nil { cancelHover() }
         if newWindow == nil, let pull = press {
             press = nil
-            if pull.engaged { studioDrop?.reserveEntry(false) }
+            if !isStatusItem || pull.engaged { studioDrop?.reserveEntry(false) }
             studioDrop?.wake.hide(immediately: true)
         }
         super.viewWillMove(toWindow: newWindow)

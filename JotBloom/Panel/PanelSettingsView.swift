@@ -19,7 +19,7 @@ struct PanelSettingsView: View {
         Group {
             if state.modern { studioSettings } else { classicSettings }
         }
-        .onDisappear { model?.leaveSettings() }
+        .onDisappear { if !state.settingsSuspended { model?.leaveSettings() } }
     }
 
     private func openSection(_ section: String) {
@@ -39,11 +39,7 @@ struct PanelSettingsView: View {
                     LinearGradient(colors: [.clear, StudioPalette.page], startPoint: .top, endPoint: .bottom)
                         .frame(height: 17).allowsHitTesting(false)
                 }
-            if let model, model.feedback != nil || model.busy {
-                Divider()
-                SettingsOperationFeedback(model: model)
-                    .padding(.horizontal, 31).padding(.vertical, 8)
-            }
+            if let model { feedback(model) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(StudioPalette.page)
@@ -89,11 +85,20 @@ struct PanelSettingsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(1)
                 }
             }
-            if let model { SettingsOperationFeedback(model: model) }
+            if let model { feedback(model) }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(BloomTheme.surface)
+    }
+
+    private func feedback(_ model: SettingsViewModel) -> some View {
+        SettingsOperationFeedback(model: model) { destination in
+            switch destination {
+            case .done: onBack()
+            case .section(let section): openSection(section)
+            }
+        }
     }
 
     @ViewBuilder private var sectionContent: some View {
@@ -149,12 +154,17 @@ struct PanelSettingsView: View {
             if state.modern { heading("助手", "管理记忆、联网搜索和本机任务的执行方式。") }
             if let assistantModel {
                 MemorySettingsButton(memory: assistantModel.coordinator.memory,interaction: assistantModel.onSystemInteraction)
-                AssistantSearchSettingsView(coordinator: assistantModel.coordinator, settings: assistantModel.coordinator.agentSettings, interaction: assistantModel.onSystemInteraction)
+                AssistantSearchSettingsView(coordinator: assistantModel.coordinator,
+                                            settings: assistantModel.coordinator.agentSettings,
+                                            interaction: assistantModel.onSystemInteraction,
+                                            onKeyEditing: { state.editingSearchKey = $0 })
                 AssistantAgentSettingsView(coordinator: assistantModel.coordinator, settings: assistantModel.coordinator.agentSettings, onSystemInteraction: assistantModel.onSystemInteraction)
             }
         case "ai":
-            heading("AI 接口", "连接测试和助手能力自检使用内置样例。主动对话会发送消息及必要上下文到主模型。")
-            if let model { SettingsControls(model: model, section: "ai") } else {
+            if !state.modern {
+                heading("AI 接口", "配置期间暂停剪贴板记录，切出后 10 分钟内可回来继续填写。")
+            }
+            if let model { SettingsControls(model: model, section: "ai", readPaste: state.pasteTextOnDemand) } else {
             pending("服务地址与模型", "API 地址、模型选择和连接检查将在第六阶段接入。", symbol: "network")
             pending("API Key", "密钥将使用 macOS 钥匙串保存。本版不接收、不存储密钥。", symbol: "key")
             }
@@ -255,6 +265,8 @@ struct PanelSettingsView: View {
                     }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(StudioPress(radius: 14))
                 }
                 Divider()
+                pullShortcuts
+                Divider()
                 setting("减少动态效果", note: "也会跟随系统的辅助功能设置") {
                     Toggle("减少动态效果", isOn: $state.preferences.reduceMotion).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 }
@@ -264,6 +276,48 @@ struct PanelSettingsView: View {
             DisclosureGroup("快捷操作") { shortcuts }
                 .font(.system(size: 13, weight: .medium)).padding(.horizontal, 8)
         }
+    }
+
+    private var pullShortcuts: some View {
+        let choices = state.preferences.pullSlots
+        let home = state.preferences.defaultSlot
+        let positions = ["左侧", "中间", "右侧"]
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text("按住下滑").font(.system(size: 13.5, weight: .medium))
+                Spacer(minLength: 2)
+                if state.preferences.customPullSlots == nil {
+                    Text("自动避开首页").foregroundStyle(StudioPalette.secondary)
+                } else {
+                    Button { state.preferences.resetPullSlots() } label: {
+                        Text("恢复自动").padding(.horizontal, 5).frame(height: 22)
+                    }.buttonStyle(StudioPress(radius: 8)).foregroundStyle(StudioPalette.signal)
+                }
+            }.font(.system(size: 12)).frame(height: 22)
+            HStack(spacing: 5) {
+                ForEach(choices.indices, id: \.self) { index in
+                    let selected = choices[index]
+                    Menu {
+                        ForEach((state.preferences.order + [.globalSearch]).filter { $0.isAvailable && $0 != home }, id: \.self) { slot in
+                            Button { state.preferences.setPullSlot(slot, at: index) } label: {
+                                Label(slot.studioTitle, systemImage: slot == selected ? "checkmark" : slot.studioSymbol)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            StudioGlyph(selected.studioSymbol, 13).foregroundStyle(StudioPalette.signal)
+                            Text(selected.studioTitle).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                            StudioGlyph("chevron.down", 9, weight: .semibold).foregroundStyle(StudioPalette.tertiary)
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 33)
+                        .background(StudioPalette.raised, in: Capsule())
+                    }
+                    .menuStyle(.button).menuIndicator(.hidden).buttonStyle(StudioPress(radius: 17))
+                    .accessibilityLabel(positions[index] + "快捷入口，" + selected.studioTitle)
+                    .help("修改" + positions[index] + "入口，选中已有工具会交换位置")
+                }
+            }
+        }.padding(.top, 9).padding(.bottom, 13)
     }
 
     private func setting<Control: View>(_ title: String, note: String? = nil, @ViewBuilder control: () -> Control) -> some View {
@@ -549,7 +603,11 @@ struct StudioSettingsMenu: View {
     static func select(_ section: String, state: PanelViewState, model: SettingsViewModel?) {
         guard model?.maintaining != true, state.settingsSection != section else { return }
         guard model?.allowLeavingPrompt() != false else { return }
-        if state.settingsSection == "ai" { model?.leaveSettings() }
+        if state.settingsSection == "ai" {
+            guard model?.allowLeavingKeys(.section(section)) != false,
+                  model?.commitModelEdits() != false else { return }
+            model?.leaveSettings()
+        }
         model?.recordingShortcut = false
         state.settingsSection = section
     }

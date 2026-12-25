@@ -38,8 +38,9 @@ public struct ChatStreamDecoder {
             if choices.isEmpty { return [] }
             guard finishReason == nil else { throw ChatError.malformed }
             guard let choice = choices.first, (choice["index"] as? Int ?? 0) == 0,
-                  let delta = choice["delta"] as? [String: Any], delta["tool_calls"] == nil,
-                  delta["function_call"] == nil else { throw ChatError.malformed }
+                  let delta = choice["delta"] as? [String: Any],
+                  delta["tool_calls"] == nil || delta["tool_calls"] is NSNull,
+                  delta["function_call"] == nil || delta["function_call"] is NSNull else { throw ChatError.malformed }
             if let role = delta["role"] as? String, role != "assistant" { throw ChatError.malformed }
             if let reason = choice["finish_reason"] as? String {
                 guard reason == "stop" || reason == "length", finishReason == nil else { throw ChatError.malformed }

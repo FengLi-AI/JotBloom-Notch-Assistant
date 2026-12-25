@@ -45,15 +45,23 @@ public struct ConnectionTestResult: Equatable, Sendable {
     public let totalTokens: Int?
 }
 
-/// Provider-specific options apply only to our bounded, non-streaming short tasks.
+/// A thinking budget can consume an entire short answer before the first
+/// visible token. Send this option only to the provider that defines it.
+enum ModelRequestOptions {
+    static func apply(to body: inout [String: Any], baseURL: String, model: String) {
+        guard URL(string: baseURL)?.host?.lowercased() == "api.deepseek.com" else { return }
+        let name = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if name == "deepseek-flash" || name.hasPrefix("deepseek-v4-") {
+            body["thinking"] = ["type": "disabled"]
+        }
+    }
+}
+
 enum ShortModelTask {
     static let maximumOutputTokens = 128
     static func applyOptions(to body: inout [String: Any], baseURL: String, model: String) {
         body["max_tokens"] = maximumOutputTokens
-        if URL(string: baseURL)?.host?.lowercased() == "api.deepseek.com",
-           model.lowercased().hasPrefix("deepseek-v4-") {
-            body["thinking"] = ["type": "disabled"]
-        }
+        ModelRequestOptions.apply(to: &body, baseURL: baseURL, model: model)
     }
 
     static func assistantText(in json: [String: Any]) throws -> String {

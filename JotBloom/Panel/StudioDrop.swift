@@ -14,6 +14,7 @@ final class StudioDrop: ObservableObject {
     struct Notice: Equatable {
         let kind: Kind
         let progress: Progress
+        var multiple = false
         var destination: String { kind == .draft ? "速记" : kind == .text ? "灵感库" : "中转站" }
         var canOpen: Bool {
             switch progress {
@@ -26,7 +27,7 @@ final class StudioDrop: ObservableObject {
             switch progress {
             case .hovering: return kind == .text ? "text.badge.plus" : "tray.and.arrow.down"
             case .writing: return "ellipsis"
-            case .saved: return "checkmark.circle.fill"
+            case .saved: return multiple ? "square.stack.3d.up.fill" : "checkmark.circle.fill"
             case .duplicate: return "checkmark.circle"
             case .failed: return "exclamationmark.circle"
             }
@@ -44,6 +45,7 @@ final class StudioDrop: ObservableObject {
 
     @Published private(set) var inline: Notice?
     var modern: () -> Bool = { false }
+    var signalVisible: () -> Bool = { false }
     var presented: () -> Bool = { false }
     var reduced: () -> Bool = { true }
     var attached: () -> Bool = { false }
@@ -56,7 +58,7 @@ final class StudioDrop: ObservableObject {
     var collect: ([URL]) async -> Bool = { _ in false }
     var reveal: (Notice) -> Void = { _ in }
     var show: () -> Void = {}
-    var primary: () -> PanelSlot = { .inspiration }
+    var entryPreferences: () -> PanelPreferences = { PanelPreferences() }
     private(set) var entry: PanelSlot?
 
     /// Resolve the initial page before the first frame. Showing the editor
@@ -217,7 +219,7 @@ final class StudioDrop: ObservableObject {
             if inFlight.isEmpty { ApplicationExtensionHost.shared.module?.captureFeedback(.release) }
             if case .saved = result { ApplicationExtensionHost.shared.module?.captureFeedback(.received) }
             guard receipt?.sequence == sequence else { return }
-            receipt?.notice = Notice(kind: kind, progress: result)
+            receipt?.notice = Notice(kind: kind, progress: result, multiple: files.count > 1)
             if hover == nil && landingSequence == nil { _ = restoreReceipt() }
         }
         return true

@@ -42,11 +42,18 @@ final class HotZoneClickPolicyTests: XCTestCase {
         }
     }
 
-    func testOnlyTheTailOfTheDismissalClickIsIgnored() {
-        XCTAssertFalse(HotZoneClickPolicy.shouldActivate(buttonNumber: 0, clickCount: 2, justDismissed: true))
-        XCTAssertFalse(HotZoneClickPolicy.shouldActivate(buttonNumber: 0, clickCount: 3, justDismissed: true))
-        XCTAssertTrue(HotZoneClickPolicy.shouldActivate(buttonNumber: 0, clickCount: 1, justDismissed: true))
-        XCTAssertFalse(HotZoneClickPolicy.shouldActivate(buttonNumber: 1, clickCount: 1, justDismissed: true))
+    func testFastReversalsAcceptIndependentTapsAndIgnoreReleasesInThePullGap() {
+        let rect = CGRect(x: 615, y: 949, width: 185, height: 33)
+        let start = CGPoint(x: rect.midX, y: rect.midY)
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 949)
+        for clickCount in 1...8 {
+            XCTAssertTrue(HotZoneClickPolicy.shouldActivate(buttonNumber: 0, clickCount: clickCount))
+            XCTAssertFalse(HotZoneClickPolicy.shouldActivate(buttonNumber: 1, clickCount: clickCount))
+            var pull = PanelEntryPull(origin: rect, visible: screen, start: start, primary: .inspiration, menu: false)
+            XCTAssertEqual(pull.release(at: .init(x: start.x + 2, y: start.y - 1)), .inspiration)
+            XCTAssertNil(pull.release(at: .init(x: start.x + 20, y: start.y)))
+            XCTAssertNil(pull.release(at: .init(x: start.x, y: rect.minY - 10)))
+        }
     }
 
     func testNonLeftMouseButtonsDoNotActivate() {

@@ -14,7 +14,7 @@ struct ApplicationExtensionContext {
     let showSettings: () -> Void
     let canSaveInspiration: () -> Bool
     let saveInspiration: (String) async throws -> Void
-    var notifyCodexCompletion: (IslandContent.CodexSource) -> Void = { _ in }
+    var notifyCodexCompletion: (CodexCompletion, TimeInterval) -> Void = { _, _ in }
     var clearCodexCompletions: (Set<IslandContent.CodexSource>) -> Void = { _ in }
 }
 

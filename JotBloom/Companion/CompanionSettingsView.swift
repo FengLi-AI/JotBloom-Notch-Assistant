@@ -14,7 +14,7 @@ struct CompanionSettingsView: View {
                 value: $model.studioReminders)
             if model.studioReminders {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Codex 在前台时不提醒。VS Code 按整个应用判断。")
+                    Text("切走满 2 秒才提示，期间返回就取消。VS Code 按整个应用判断。")
                     Text(model.codexStatus).foregroundStyle(StudioPalette.text)
                     Button("选择 Codex 数据目录…") { model.chooseCodexDirectory() }
                         .buttonStyle(.plain).foregroundStyle(StudioPalette.signal)
@@ -41,7 +41,10 @@ struct CompanionSettingsView: View {
 
     var body: some View {
         if studio {
-            studioPreferences.foregroundStyle(StudioPalette.text)
+            VStack(alignment: .leading, spacing: 16) {
+                studioPreferences.foregroundStyle(StudioPalette.text)
+                ConnectionSettings(model: .shared)
+            }
         } else {
             classicPreferences
         }

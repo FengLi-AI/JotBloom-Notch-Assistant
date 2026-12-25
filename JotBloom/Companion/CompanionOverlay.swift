@@ -25,11 +25,14 @@ final class CompanionOverlay: NSPanel {
 
     @discardableResult
     func locate(_ physical: CGRect? = ScreenLocator.physicalNotch()) -> Bool {
-        guard let physical else { orderOut(nil); return false }
-        notch = physical
-        let width = 45 * physical.height / 32
-        setFrame(CGRect(x: physical.minX - width, y: physical.minY,
-                        width: width, height: physical.height), display: true)
+        guard let physical, let edge = PanelGeometry.notchWindowFrame(inside: physical) else {
+            orderOut(nil)
+            return false
+        }
+        notch = edge
+        let width = (45 * edge.height / 32).rounded()
+        setFrame(CGRect(x: edge.minX - width, y: edge.minY,
+                        width: width, height: edge.height), display: true)
         return true
     }
 

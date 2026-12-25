@@ -18,10 +18,10 @@ public enum HotZoneClickPolicy {
 
     public static func shouldActivate(
         buttonNumber: Int,
-        clickCount: Int,
-        justDismissed: Bool = false
+        clickCount: Int
     ) -> Bool {
-        // Protect only the remainder of the click sequence, never hover.
-        buttonNumber == 0 && clickCount >= 1 && (!justDismissed || clickCount == 1)
+        // AppKit continues counting across a change of window. Each fresh
+        // press owns its own release, even during a transition.
+        buttonNumber == 0 && clickCount >= 1
     }
 }

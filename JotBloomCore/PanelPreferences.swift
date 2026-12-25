@@ -76,6 +76,38 @@ public struct PanelPreferences: Equatable {
     public var defaultSlot: PanelSlot {
         didSet { if !defaultSlot.isAvailable { defaultSlot = .inspiration } }
     }
+    /// Keep the user's three preferred positions separate from the visible
+    /// choices. A temporary change of home must not overwrite their order.
+    public private(set) var customPullSlots: [PanelSlot]?
+    public var pullSlots: [PanelSlot] {
+        Self.shortcuts(excluding: defaultSlot, preferred: customPullSlots)
+    }
+
+    static func shortcuts(excluding home: PanelSlot, preferred: [PanelSlot]?) -> [PanelSlot] {
+        let usual: [PanelSlot] = [.fileShelf, .inspiration, .clipboard, .prompts]
+        let candidates = usual.filter { $0 != home && $0.isAvailable }
+        guard var chosen = preferred, chosen.count == 3, Set(chosen).count == 3,
+              chosen.allSatisfy(\.isAvailable) else { return Array(candidates.prefix(3)) }
+        if let conflict = chosen.firstIndex(of: home),
+           let replacement = candidates.first(where: { !chosen.contains($0) }) {
+            chosen[conflict] = replacement
+        }
+        return chosen
+    }
+
+    public mutating func setPullSlot(_ slot: PanelSlot, at index: Int) {
+        let visible = pullSlots
+        guard visible.indices.contains(index), slot != defaultSlot, slot.isAvailable,
+              slot != visible[index] else { return }
+        // Explicit edits always start from what is on screen. Otherwise a
+        // hidden home conflict could unexpectedly move a second tile.
+        var chosen = visible
+        if let other = chosen.firstIndex(of: slot) { chosen.swapAt(index, other) }
+        else { chosen[index] = slot }
+        customPullSlots = chosen
+    }
+
+    public mutating func resetPullSlots() { customPullSlots = nil }
     /// Clock changes do not overwrite the last manual appearance.
     public var appearance: PanelAppearance { didSet { usesDaylight = false } }
     public var usesDaylight: Bool
@@ -97,12 +129,16 @@ public struct PanelPreferences: Equatable {
                 defaultSlot: PanelSlot = .inspiration, reduceMotion: Bool = false,
                 appearance: PanelAppearance? = nil,
                 edition: PanelEdition = .modern, placement: PanelPlacement = .automatic,
-                usesDaylight: Bool = false, daylight: PanelDaylight = .init()) {
+                usesDaylight: Bool = false, daylight: PanelDaylight = .init(),
+                customPullSlots: [PanelSlot]? = nil) {
         var seen = Set<PanelSlot>()
         // Existing orders placed search among the six tabs. Replace that slot once.
         let migrated = order.contains(.fileShelf) ? order.filter { $0 != .globalSearch } : order.map { $0 == .globalSearch ? .fileShelf : $0 }
         self.order = (migrated + PanelSlot.navigationSlots).filter { seen.insert($0).inserted }
         self.defaultSlot = defaultSlot.isAvailable ? defaultSlot : .inspiration
+        if let slots = customPullSlots, slots.count == 3, Set(slots).count == 3, slots.allSatisfy(\.isAvailable) {
+            self.customPullSlots = slots
+        }
         self.reduceMotion = reduceMotion
         self.appearance = appearance ?? .dark
         self.usesDaylight = usesDaylight
@@ -139,12 +175,16 @@ public struct PanelPreferencesStore {
             edition: (record["edition"] as? String).flatMap(PanelEdition.init(rawValue:)) ?? .modern,
             placement: (record["placement"] as? String).flatMap(PanelPlacement.init(rawValue:)) ?? .automatic,
             usesDaylight: record["usesDaylight"] as? Bool ?? false,
-            daylight: PanelDaylight(morning: record["morning"] as? Int ?? 6, evening: record["evening"] as? Int ?? 18)
+            daylight: PanelDaylight(morning: record["morning"] as? Int ?? 6, evening: record["evening"] as? Int ?? 18),
+            customPullSlots: (record["pullSlots"] as? [String]).flatMap {
+                $0.count == 3 ? $0.compactMap(PanelSlot.init(rawValue:)) : nil
+            }
         )
     }
 
     public func save(_ preferences: PanelPreferences) {
         defaults.set(["order": preferences.order.map(\.rawValue),
+                      "pullSlots": preferences.customPullSlots?.map(\.rawValue) ?? [],
                       "navigationOrderVersion": 2,
                       "default": preferences.defaultSlot.rawValue,
                       "reduceMotion": preferences.reduceMotion,
@@ -163,6 +203,7 @@ public struct PanelDestination: Equatable, Identifiable, Sendable {
     public enum Target: Equatable, Sendable {
         case tool(PanelSlot)
         case tasks
+        case mirror
         case settings(String)
     }
     public let title: String
@@ -183,7 +224,7 @@ public struct PanelDestination: Equatable, Identifiable, Sendable {
     private static let shortcuts = [
         Self(.tasks, "任务与提醒", "checklist", "查看进度和待处理事项", "任务 提醒 待办 定时 闹钟 todo reminder task"),
         Self(.settings("clipboard"), "剪贴板记录", "clipboard", "监听、保留时间和隐私", "记录 监听 复制历史 剪贴板监听 剪切板 粘贴板 clipboard"),
-        Self(.settings("general"), "通用设置", "slider.horizontal.3", "主题、位置和快捷键", "设置 偏好 外观 颜色模式 自动 日出日落 白天 夜间 深色 浅色 新版 经典版 主题 快捷键 展开位置 刘海 灵动岛 悬浮 菜单栏 默认打开 settings dark light"),
+        Self(.settings("general"), "通用设置", "slider.horizontal.3", "主题、位置和快捷键", "设置 偏好 外观 颜色模式 自动 日出日落 白天 夜间 深色 浅色 新版 经典版 主题 快捷键 展开位置 刘海 灵动岛 悬浮 菜单栏 默认打开 首页 下滑 下拉 快捷入口 手势 settings dark light"),
         Self(.settings("tabs"), "工具顺序", "rectangle.3.group", "调整「萌生」菜单的顺序", "标签 侧栏 导航 排序 tab"),
         Self(.settings("extensions"), "提醒与联动", "bell", "拖入文字、Codex 后台完成提醒", "拖入 收录 拖入收录 通知 联动 codex codex提醒 codex完成提醒"),
         Self(.settings("ai"), "AI 接口", "slider.horizontal.3", "模型、地址和密钥", "api key apikey ai接口 模型配置 ai设置 大模型 服务商"),
@@ -197,6 +238,7 @@ public struct PanelDestination: Equatable, Identifiable, Sendable {
         Self(.tool(.prompts), "提示词", "text.quote", "打开提示词库", "常用 模板 prompt 提示词库"),
         Self(.tool(.fileShelf), "中转站", "tray", "暂存和取用文件", "文件中转站 暂存 拖放 文件夹 图片 shelf"),
         Self(.tool(.chat), "助手", "sparkles", "回到对话", "ai助手 聊天 历史 对话 chat"),
+        Self(.mirror, "镜子", "camera", "照镜子、录像或回看", "镜子 化妆镜 摄像头 镜头 录像 录制 自拍 mirror camera"),
         Self(.settings("systemPrompt"), "系统提示词", "text.bubble", "编辑新对话的默认指令", "系统指令 人设 systemprompt"),
         Self(.settings("about"), "关于萌生", "info.circle", "查看应用信息", "版本 about jotbloom")
     ] + shortcuts

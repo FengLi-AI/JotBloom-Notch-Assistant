@@ -77,6 +77,12 @@ final class PanelFrameClock: NSObject {
 @MainActor
 final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSSharingServicePickerDelegate {
     var onRequestHide: (() -> Void)?
+    private(set) var yieldingFocus = false
+    private var credentialTimeout: Task<Void, Never>?
+    var onCredentialPrivacyChange: ((Bool) -> Void)? {
+        get { panelState.onCredentialPrivacyChange }
+        set { panelState.onCredentialPrivacyChange = newValue }
+    }
     var onRequestResume: (() -> Void)?
 #if DEBUG
     var onDebugSettingsRequest: (() -> Void)?
@@ -88,6 +94,8 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     private let inspirationLibraryViewModel: InspirationLibraryViewModel
     private let globalSearchViewModel: GlobalSearchViewModel
     private let panelState = PanelViewState()
+    var mirror: StudioMirrorModel { panelState.mirror }
+    var activities: StudioActivityCenter { panelState.activities }
     private let dataDirectory: URL?
     private let settingsModel: SettingsViewModel?
     private let promptModel: PromptLibraryViewModel?
@@ -191,8 +199,11 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
                   !incoming.utf16.elementsEqual(inspirationViewModel.text.utf16) else { return }
             panelState.draftCursor.range = nil
         }.store(in: &cancellables)
+        panelState.observeActivity()
+        panelState.mirror.systemDialog = { [weak self] in self?.setSystemInteraction($0) }
+        studioDrop.signalVisible = { [weak self] in self?.activities.cameraOccupied == true }
         studioDrop.modern = { [weak self] in self?.panelState.modern == true }
-        studioDrop.primary = { [weak self] in self?.panelState.preferences.defaultSlot ?? .inspiration }
+        studioDrop.entryPreferences = { [weak self] in self?.panelState.preferences ?? PanelPreferences() }
         studioDrop.attached = { [weak self] in self?.panelState.preferences.placement == .automatic }
         studioDrop.coversCamera = { [weak self] frame in
             guard let self, panelState.modern, panelState.isPresented, panelState.anchor == .notch else { return false }
@@ -2043,7 +2054,16 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         modernFrameTarget = nil
         expansionChangesAnimated = false
         panelState.fileShelfPreview = false
-        panelState.resetForPresentation(entry: panelState.modern ? studioDrop.entry : nil)
+        credentialTimeout?.cancel()
+        credentialTimeout = nil
+        let entry = panelState.modern ? studioDrop.entry : nil
+        // A click on the camera carries the default slot. A downward pull
+        // explicitly requests a different tool and overrides the return.
+        let requestedTool = entry != nil && entry != panelState.preferences.defaultSlot
+        let resume = panelState.settingsSuspended && panelState.canSuspendSettings &&
+            ((!requestedTool && !fileDragActive) || settingsModel?.hasUnsavedSystemPrompt == true)
+        panelState.settingsSuspended = false
+        if !resume { panelState.resetForPresentation(entry: entry) }
         panelState.update(metrics: metrics)
         expansionChangesAnimated = true
 
@@ -2060,7 +2080,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         let wake = studioDrop.wake.take(at: finalFrame)
         let wakingSurface: PanelSurfaceMotion.Snapshot? = wake.map {
             $0.handoff?.headerHeight = panelState.capHeight
-            $0.handoff?.landsOnMark = panelState.selectedTab == .inspiration
+            $0.handoff?.landsOnMark = panelState.selectedTab == .inspiration && !resume
             return .init(size: $0.size, radius: $0.radius, contentOpacity: 0, shoulder: $0.shoulder,
                          unfold: 0, handoff: $0.handoff)
         }
@@ -2091,7 +2111,10 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
                 inspirationLibraryViewModel.activate()
             }
         }
-        if !fileDragActive { panel.makeKey(); completeTabSelection(panelState.selectedTab) }
+        if !fileDragActive {
+            panel.makeKey()
+            if !resume { completeTabSelection(panelState.selectedTab) }
+        }
         if !panelState.reducesMotion {
             // Commit the starting surface after route/focus updates, before its
             // spring clock starts. Initial drawing must not consume the reveal.
@@ -2112,7 +2135,9 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         guard !fileDragActive, fileShelfModel?.busy != true, fileShelfModel?.confirmingClear != true else { return false }
         guard settingsModel?.confirmingClear != true else { return false }
         if panelState.fileShelfPreview { return true }
-        guard settingsModel?.allowLeavingPrompt() != false, chatModel?.canLeaveChat() != false else { return false }
+        let suspending = yieldingFocus && panelState.canSuspendSettings
+        guard suspending || settingsModel?.allowLeavingPrompt() != false,
+              chatModel?.canLeaveChat() != false else { return false }
         guard chatModel?.confirmingDelete != true else { return false }
         chatModel?.cancelAuthorization()
         guard !clipboardViewModel.confirmingClear, !clipboardViewModel.isClearing else { return false }
@@ -2125,6 +2150,13 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         // Directory selection preserves the route, scroll position and expanded size.
         guard !suspendedForDirectorySelection, retraction == nil, prepareForDismissal() else { return }
         let preservingEditor = panelState.fileShelfPreview
+        panelState.settingsSuspended = yieldingFocus && panelState.canSuspendSettings
+        if panelState.settingsSuspended && panelState.protectingCredentials {
+            credentialTimeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(600)) } catch { return }
+                self?.expireCredentialEntry()
+            }
+        }
         modernFrameTarget = nil
         dragStart = nil
         pullStart = nil
@@ -2147,6 +2179,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             debugCloseSurface = current.size
 #endif
             retraction = StudioRetraction(preserveEditor: preservingEditor)
+            activities.setRetracting(true)
             panel.ignoresMouseEvents = true
             panel.setAccessibilityHidden(true)
             panelState.setPresented(false)
@@ -2184,6 +2217,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         guard let pending = retraction else { return }
         retraction = nil
         studioDrop.wake.finishFold(reopening: reopening)
+        activities.setRetracting(false, reopening: reopening)
         if !reopening { panel.orderOut(nil) }
         surfaceMotion.finish()
         panel.ignoresMouseEvents = false
@@ -2191,13 +2225,23 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         resetDismissedRoute(preservingEditor: pending.preserveEditor)
     }
 
+    private func expireCredentialEntry() {
+        guard !panelState.isPresented, panelState.settingsSuspended, panelState.protectingCredentials else { return }
+        panelState.settingsSuspended = false
+        settingsModel?.keyInputs.removeAll()
+        resetDismissedRoute(preservingEditor: false)
+    }
+
     private func resetDismissedRoute(preservingEditor: Bool) {
+        studioDrop.dismiss()
+        // NSPanel.orderOut keeps the SwiftUI tree alive, including scroll
+        // views, secure editors and their insertion points.
+        guard !panelState.settingsSuspended else { return }
         if !preservingEditor {
             if panelState.modern && promptModel?.isEditorOpen == true { _ = promptModel?.closeEditor() }
             inspirationLibraryViewModel.resetForPanelDismissal()
             globalSearchViewModel.resetForPanelDismissal()
         }
-        studioDrop.dismiss()
         expansionChangesAnimated = false
         panelState.fileShelfPreview = false
         panelState.resetForPresentation()
@@ -2205,6 +2249,9 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     }
 
     func close() {
+        credentialTimeout?.cancel()
+        credentialTimeout = nil
+        panelState.settingsSuspended = false
         if retraction != nil { finishRetraction() }
         studioDrop.stop()
         expansionUpdateGeneration &+= 1
@@ -2241,8 +2288,15 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
                   panel.isVisible, !panel.isKeyWindow, systemInteractionDepth == 0, !fileDragActive,
                   !restoringSystemFocus, settingsModel?.maintaining != true,
                   !(panelState.modern && (panelState.pinned || panelState.isParked)) else { return }
-            self.onRequestHide?()
+            self.yieldToAnotherApp()
         }
+    }
+
+    private func yieldToAnotherApp() {
+        guard panelState.isPresented, retraction == nil else { return }
+        yieldingFocus = true
+        defer { yieldingFocus = false }
+        onRequestHide?()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -2468,6 +2522,8 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             switch destination.target {
             case let .tool(slot):
                 if let tab = PanelTab(rawValue: slot.rawValue) { requestSelectTab(tab) }
+            case .mirror:
+                requestSelectTab(.mirror)
             case .tasks:
                 openAssistantTasks()
             case let .settings(section):
@@ -2570,7 +2626,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
                 onSettings: { [weak self] in self?.toggleSettings() },
                 onCloseSettings: { [weak self] in self?.closeSettings() },
                 dataDirectory: dataDirectory,
-                onExternalLinkOpened: { [weak self] in self?.onRequestHide?() },
+                onExternalLinkOpened: { [weak self] in self?.yieldToAnotherApp() },
                 settingsModel: settingsModel,
                 promptModel: promptModel,
                 chatModel: chatModel,
@@ -2700,6 +2756,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
               (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
               promptModel?.flushEdit() != false else { return false }
         if panelState.insertion != nil { panelState.insertion = nil }
+        panelState.putMirrorAway()
         panelState.isParked = true
         startStripMotion()
         panelState.showsKeyboardHints = false
@@ -2735,7 +2792,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         case .clipboard: clipboardViewModel.requestListFocus()
         case .prompts: promptModel?.requestFocus()
         case .chat: chatModel?.focus()
-        case .fileShelf: break
+        case .mirror, .fileShelf: break
         }
     }
 
@@ -2752,6 +2809,41 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             panelState.launchIndex = 0
             globalSearchViewModel.requestInputFocus()
         }
+    }
+
+#if JOTBLOOM_LAB || (DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT)
+    func chooseLabTab(_ tab: PanelTab, parkAfter: Bool) {
+        activities.closeInbox()
+        requestSelectTab(tab)
+        if parkAfter {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                if self?.panelState.selectedTab == tab { _ = self?.park() }
+            }
+        }
+    }
+#endif
+
+    func openShelfFromActivity() -> Bool {
+        activities.closeInbox()
+        requestSelectTab(.fileShelf) { [weak self] in self?.fileShelfModel?.resetFilters() }
+        return panelState.selectedTab == .fileShelf
+    }
+
+    func reviewRecording(_ clip: MirrorLibrary.Clip) -> Bool {
+        activities.closeInbox()
+        requestSelectTab(.mirror) { [weak self] in
+            self?.mirror.showHistory()
+            self?.mirror.play(clip)
+        }
+        return panelState.selectedTab == .mirror
+    }
+
+    func showRecentActivity() {
+        if isParked { restoreWorkspace() }
+        guard panelState.modern, !fileDragActive, !panelState.fileShelfPreview, panelState.selectedTab != .mirror,
+              panel.makeFirstResponder(nil) else { return }
+        activities.showInbox()
     }
 
     @discardableResult
@@ -2816,6 +2908,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
 
         if panelState.selectedTab == tab {
             switch tab {
+            case .mirror: break
             case .fileShelf: Task { await fileShelfModel?.refresh() }
             case .inspiration:
                 inspirationViewModel.requestInputFocus()
@@ -2846,6 +2939,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     private func completeTabSelection(_ tab: PanelTab) {
         panelState.select(tab)
         switch tab {
+        case .mirror: break
         case .fileShelf: Task { await fileShelfModel?.refresh() }
         case .inspiration:
             inspirationViewModel.refreshRecentInspirations()
@@ -3357,6 +3451,10 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     private func closeSettings() {
         guard settingsModel?.allowLeavingPrompt() != false else { return }
         guard settingsModel?.maintaining != true else { return }
+        if panelState.settingsSection == "ai" {
+            guard settingsModel?.allowLeavingKeys(.done) != false,
+                  settingsModel?.commitModelEdits() != false else { return }
+        }
         if panelState.modern && panelState.showingIntro { settingsModel?.finishOnboarding() }
         panelState.closeSettings()
         if isInspirationDetailVisible { inspirationLibraryViewModel.activate() }
@@ -3451,10 +3549,10 @@ final class PanelCameraHandoff {
         arrow.contentsScale = mark.contentsScale
     }
 
-    func preview(on host: CALayer, rect: CGRect, cameraWidth: CGFloat, light: Bool = false) {
-        let side = (rect.width - cameraWidth) / 2
+    func preview(on host: CALayer, rect: CGRect, cameraSize: CGSize, light: Bool = false) {
+        let side = (rect.width - cameraSize.width) / 2
         inset = side / 2 + 3
-        centerY = rect.height / 2
+        centerY = cameraSize.height / 2
         initialOpacity = min(1, max(0, (side - 16) / 27))
         place(on: host, rect: rect, progress: 0, content: 0, light: light)
     }
@@ -3492,7 +3590,9 @@ final class PanelCameraHandoff {
         let arrowX = trailing - dx - max(26, 35 - leading) * seat
         mark.position = CGPoint(x: markX, y: rect.maxY - dy)
         arrow.position = CGPoint(x: arrowX, y: rect.maxY - dy)
-        let scale = 1 + 0.25 * seat
+        // The compact activity and hover share an 18 pt mark. The toolbar
+        // still receives it at its native 25 pt size.
+        let scale = 0.90 + 0.35 * seat
         mark.setAffineTransform(.init(scaleX: scale, y: scale))
         let arrival = initialOpacity + (1 - initialOpacity) * travel
         let dissolve = min(1, max(0, (content - 0.88) / 0.12))
@@ -4263,7 +4363,7 @@ private enum PanelOutline {
         if style != .classic {
             let ratio: CGFloat = style == .island ? 2.23 : 2.04
             return PanelContour.path(in: rect, attached: style == .attached,
-                                     radius: radius * ratio, shoulder: shoulder * 0.83)
+                                     radius: radius * ratio, shoulder: PanelContour.studioShoulder(shoulder))
         }
         let s = max(0, min(shoulder, rect.height * 0.45))
         let r = max(0, min(radius, rect.height - s, rect.width / 2))

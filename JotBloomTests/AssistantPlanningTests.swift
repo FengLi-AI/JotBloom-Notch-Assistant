@@ -172,6 +172,26 @@ final class AssistantPlanningTests: XCTestCase {
         try await coordinator.cancel(id: task.id)
         let after = try await store.assistantReminders(); XCTAssertTrue(after.isEmpty)
     }
+    func testTenMinuteSnoozeIsStoredAndDeliveredOnlyOnce() async throws {
+        _ = try await store.createAssistantTask(id: "studio", input: "回信", source: .notchText, attachments: [])
+        try store.performSync { db in
+            try db.execute("UPDATE assistant_tasks SET status='scheduled' WHERE id='studio'", operation: "test")
+            try JotBloomStore.insertAssistantReminders(db, id: "studio", times: [1])
+        }
+        let clock = FixedClock(now: Date(timeIntervalSince1970: 10))
+        let scheduler = ReminderScheduler(store: store, clock: clock)
+        var due: [AssistantReminder] = []
+        scheduler.onDue = { values, _ in due.append(contentsOf: values) }
+        await scheduler.start()
+        scheduler.stop()
+        let first = try XCTUnwrap(due.first)
+        try await store.resolveAssistantReminders(ids: [first.id], snooze: true, now: 10_000, snoozeMinutes: 10)
+        try await store.resolveAssistantReminders(ids: [first.id], snooze: true, now: 40_000, snoozeMinutes: 10)
+        let reminders = try await store.assistantReminders()
+        XCTAssertEqual(reminders.first(where: { $0.id == first.id })?.fireAt, 610_000)
+        XCTAssertEqual(reminders.count, 1)
+    }
+
     func testReminderDeliveryMergedOnceSnoozeAndAcknowledge() async throws {
         for id in ["a", "b", "c"] {
             _ = try await store.createAssistantTask(id: id, input: id, source: .notchText, attachments: [])

@@ -112,7 +112,8 @@ final class HotZoneWindowController {
         guard !windows.contains(where: { ($0.contentView as? NotchDropView)?.trackingEntry == true }) else { return }
         let fullScreenState = fullScreenDetector.currentState()
         let available = !reservesSystemIsland() && HotZoneAvailabilityPolicy.isEnabled(
-            panelVisible: panelVisible, hasPhysicalNotch: true, fullScreenState: fullScreenState)
+            panelVisible: panelVisible, hasPhysicalNotch: true, fullScreenState: fullScreenState,
+            manualEntryInFullScreen: studioDrop?.modern() == true && studioDrop?.attached() == true)
         let frames = available ? NSScreen.screens.compactMap { screen -> CGRect? in
             guard let frame = PanelGeometry.hotZoneFrame(for: ScreenLocator.metrics(for: screen)),
                   studioDrop?.coversCamera(frame) != true else { return nil }
@@ -120,9 +121,8 @@ final class HotZoneWindowController {
         } : []
         // The open panel is its own drop destination. A second invisible
         // window above it would steal the centre of its header and its pull.
-        // WindowServer rounds the requested x origin to a backing pixel.
-        // Comparing against that rounded frame would recreate the receiver
-        // after every app switch on displays with a half-point centre.
+        // Compare requested rectangles, never a frame adjusted by the window
+        // server during an app or display switch.
         if frames != windows.map(\.requestedFrame) {
             closeWindows()
             windows = frames.map { frame in
@@ -161,12 +161,14 @@ final class HotZoneWindowController {
         reconcilePointer()
     }
 
+    func activityChanged() { reconcilePointer() }
+
     private func reconcilePointer() {
         let point = NSEvent.mouseLocation
         for window in windows {
             guard let receiver = window.contentView as? NotchDropView else { continue }
             // Outside the top edge, only an outstanding exit needs work.
-            guard receiver.expectingHover || receiver.protectsClickSequence || HotZoneClickPolicy.contains(point, in: window.frame) else { continue }
+            guard receiver.expectingHover || HotZoneClickPolicy.contains(point, in: window.frame) else { continue }
             receiver.reconcilePointer(at: point)
         }
     }

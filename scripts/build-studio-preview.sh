@@ -12,6 +12,12 @@ if [[ -e "$output" || -L "$output" ]]; then
 fi
 id='com.jotbloom.mengsheng.studio2.polish'
 title='萌生 2.0 精修版'
+flags='$(inherited) JOTBLOOM_PREVIEW JOTBLOOM_POLISH'
+if [[ "${JOTBLOOM_LAB:-0}" == 1 ]]; then
+    id='com.jotbloom.mengsheng.studio2.lab'
+    title='萌生 联动体验版'
+    flags="$flags JOTBLOOM_LAB"
+fi
 work="$(mktemp -d /private/tmp/JotBloomStudio.XXXXXXXX)"
 # Only the temporary products made by this invocation belong here. Keep
 # failures for inspection, but don't leave multiple runnable preview copies
@@ -32,7 +38,7 @@ xcodebuild -project "$project" -scheme JotBloom -configuration Release \
     -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$work/build" \
     -disableAutomaticPackageResolution CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual \
     COMPILER_INDEX_STORE_ENABLE=NO ONLY_ACTIVE_ARCH=YES \
-    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) JOTBLOOM_PREVIEW JOTBLOOM_POLISH' build \
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS=$flags" build \
     > "$work/build.log" 2>&1 || { tail -35 "$work/build.log" >&2; exit 1; }
 
 app="$work/build/Build/Products/Release/萌生｜JotBloom.app"

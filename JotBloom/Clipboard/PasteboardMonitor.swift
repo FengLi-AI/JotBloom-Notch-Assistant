@@ -95,12 +95,23 @@ final class PasteboardMonitor {
         lastSeenChangeCount = changeCount
     }
 
+    private var enteringCredentials = false
+
+    /// Skip the change count even when the user pastes and leaves the page
+    /// faster than the next poll. Never read or clear the system clipboard.
+    func setEnteringCredentials(_ active: Bool) {
+        guard active != enteringCredentials else { return }
+        enteringCredentials = active
+        if !active { advanceBaseline(to: pasteboard.changeCount) }
+    }
+
     func pollNow() {
         guard isRunning, !isPaused, userEnabled, !maintenancePaused else { return }
         let currentChangeCount = pasteboard.changeCount
         guard currentChangeCount != lastSeenChangeCount else { return }
 
         lastSeenChangeCount = currentChangeCount
+        guard !enteringCredentials else { return }
         guard let snapshot = snapshotReader.readSnapshot(
             from: pasteboard,
             expectedChangeCount: currentChangeCount,

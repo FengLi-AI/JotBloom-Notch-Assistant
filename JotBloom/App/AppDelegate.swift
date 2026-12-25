@@ -13,7 +13,9 @@ enum BloomInstall {
 #endif
     }
     static var workspace: PreviewWorkspace {
-#if JOTBLOOM_POLISH
+#if JOTBLOOM_LAB
+        return .lab
+#elseif JOTBLOOM_POLISH
         return .polish
 #elseif DEBUG
         return .development
@@ -22,6 +24,10 @@ enum BloomInstall {
 #endif
     }
     static var previewShortcut: Shortcut {
+        if workspace == .lab {
+            return Shortcut(keyCode: UInt32(kVK_ANSI_L),
+                            modifiers: UInt32(controlKey | optionKey | shiftKey), label: "⌃⌥⇧L")
+        }
         if workspace == .polish {
             return Shortcut(keyCode: UInt32(kVK_ANSI_M),
                             modifiers: UInt32(controlKey | optionKey | shiftKey), label: "⌃⌥⇧M")
@@ -73,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsModel: SettingsViewModel?
     private let capturePermission = CapturePermission()
     private var settingsSuite: String?
+#if DEBUG
+    private var companionTestFolder: URL?
+#endif
     private lazy var settingsDefaults: UserDefaults = {
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         let env = ProcessInfo.processInfo.environment
@@ -130,12 +139,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stageFiveSmokeRunner: StageFiveSmokeRunner?
 #endif
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let bundle = Bundle.main.bundleIdentifier else { return }
+        for url in urls.prefix(12) {
+            if let event = ActivityRelay.parse(url, bundle: bundle) { StudioConnections.shared.receive(event) }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if DEBUG
+        if let output = ProcessInfo.processInfo.environment["JOTBLOOM_COMPANION_SMOKE"] {
+            guard let fixture = try? CompanionSmoke.fixture(output: output) else {
+                NSApp.terminate(nil)
+                return
+            }
+            companionTestFolder = fixture.folder
+            settingsSuite = fixture.suite
+            settingsDefaults = fixture.defaults
+        }
+#endif
 #if JOTBLOOM_PREVIEW || JOTBLOOM_POLISH
         // An incorrectly packaged copy must stop before resolving defaults,
         // opening the store, or registering any shortcuts.
         guard Bundle.main.bundleIdentifier == BloomInstall.workspace.rawValue,
-              [.evaluation, .polish].contains(BloomInstall.workspace) else {
+              [.evaluation, .polish, .lab].contains(BloomInstall.workspace) else {
             let alert = NSAlert()
             alert.messageText = "体验版标识不一致"
             alert.informativeText = "已停止启动，未打开任何资料。请重新构建独立体验版。"
@@ -245,6 +272,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
             dataDirectory = try resolveDataDirectory()
+#elseif DEBUG
+            dataDirectory = try companionTestFolder ?? BloomInstall.workspace.directory()
 #else
             dataDirectory = try BloomInstall.isPreview ? BloomInstall.workspace.directory() : locationStore.activeDirectory()
 #endif
@@ -334,6 +363,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pasteboardClient = SystemPasteboardClient(
             pasteboard: isolatedSmokePasteboard ?? .general
         )
+#elseif DEBUG
+        let pasteboardClient = SystemPasteboardClient(pasteboard: companionTestFolder == nil ? .general : .withUniqueName())
 #else
         let pasteboardClient = SystemPasteboardClient()
 #endif
@@ -517,8 +548,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         panelController.onRequestResume = { [weak coordinator] in coordinator?.show() }
-        panelController.onRequestHide = { [weak coordinator] in
-            coordinator?.hide()
+        panelController.onRequestHide = { [weak coordinator, weak panelController] in
+            coordinator?.hide(restoreFocus: panelController?.yieldingFocus != true)
         }
         clipboardViewModel.onRequestCollapse = { [weak coordinator] in
             coordinator?.hide()
@@ -547,6 +578,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 clipboardCaptureCoordinator?.enqueue(snapshot)
             }
         )
+        panelController.onCredentialPrivacyChange = { [weak pasteboardMonitor] active in
+            pasteboardMonitor?.setEnteringCredentials(active)
+        }
         let keepOpen = { [weak panelController] in panelController?.retainsCopies == true }
         clipboardViewModel.keepOpenAfterCopy = keepOpen
         globalSearchViewModel.keepOpenAfterCopy = keepOpen
@@ -618,6 +652,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileShelfDrag.additionalDropFrame = { [weak assistant] in assistant?.drop.destinationFrame ?? .zero }
         assistant.drop.onFinish = { [weak hotZoneController] in hotZoneController?.refresh() }
         assistant.drop.reducesMotion = { [weak panelController] in panelController?.reducesShelfMotion ?? true }
+        let activities = panelController.activities
+        assistant.island.activities = activities
+        activities.refreshEnvironment = { [weak assistant] in assistant?.refreshPresentation() }
+        activities.tone = { [weak panelController] in panelController?.studioDrop.wake.tone ?? .dark }
+        activities.onPending = { [weak assistant] in assistant?.refreshPending() }
+        activities.openInbox = { [weak panelController, weak coordinator, weak settingsModel] in
+            guard settingsModel?.blocksPanelInteraction != true else { return }
+            if coordinator?.isVisible != true { coordinator?.show() }
+            panelController?.showRecentActivity()
+        }
+        activities.onCameraChange = { [weak hotZoneController, weak panelController] occupied in
+            if occupied { panelController?.studioDrop.wake.hide(immediately: true) }
+            hotZoneController?.activityChanged()
+        }
         assistant.island.preferences = { [weak panelController] in panelController?.interfacePreferences ?? PanelPreferences() }
         assistant.island.appReducesMotion = { [weak panelController] in panelController?.reducesShelfMotion ?? true }
         assistant.island.parkedFrame = { [weak panelController] in panelController?.parkedFrame }
@@ -673,7 +721,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             registeredShortcut = Shortcut(keyCode: UInt32(kVK_ANSI_M), modifiers: UInt32(controlKey | optionKey | cmdKey), label: "⌃⌥⌘M")
         }
 #endif
+#if DEBUG
+        let hotKeyStatus = companionTestFolder == nil ? hotKeyManager.register(registeredShortcut) : noErr
+#else
         let hotKeyStatus = hotKeyManager.register(registeredShortcut)
+#endif
         if hotKeyStatus != noErr {
             logger.error("Default hot key registration failed with status: \(hotKeyStatus, privacy: .public)")
         }
@@ -803,21 +855,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             canSaveInspiration: canSaveExternal,
             saveInspiration: { text in _ = try await externalWriter.save(text) },
-            notifyCodexCompletion: { [weak assistant] source in
-                let canReturn = source == .desktop && NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.codex").count == 1
-                assistant?.island.receive(.codex(source, canReturn: canReturn))
+            notifyCodexCompletion: { [weak assistant] event, elapsed in
+                guard let island = assistant?.island else { return }
+                island.gate.refresh()
+                island.activities?.codex(event, elapsed: elapsed)
             },
             clearCodexCompletions: { [weak assistant] sources in
                 guard let island = assistant?.island else { return }
+                if sources.count == IslandContent.CodexSource.allCases.count {
+                    island.activities?.clear(prefix: "codex.")
+                } else { island.gate.refresh() }
                 let ids = island.queue.codexIDs(for: sources)
                 if !ids.isEmpty { island.resolve(ids) }
             }
         ))
 
+        let connections = StudioConnections.shared
+        connections.systemDialog = panelController.mirror.systemDialog
+        connections.write = { [weak pasteboardClient, weak pasteboardMonitor] value in
+            guard let change = try? pasteboardClient?.writeText(value) else { return false }
+            pasteboardMonitor?.advanceBaseline(to: change)
+            return true
+        }
+        connections.openShelf = { [weak coordinator, weak panelController, weak assistant] in
+            guard assistant?.canInteract() == true else { return false }
+            coordinator?.show()
+            return panelController?.openShelfFromActivity() == true
+        }
+        activities.editionChanged = { [weak connections] in connections?.edition($0) }
+        clipboardCaptureCoordinator.onColor = { [weak connections] in connections?.color($0) }
+        fileShelfModel.onImported = { [weak connections] in connections?.collected($0) }
+        panelController.mirror.saveFailed = { [weak activities] detail in
+            guard activities?.enabled == true else { return }
+            activities?.post(.init(id: "mirror.writeError", kind: .failed,
+                                    source: "镜子", title: detail, primary: "知道了"))
+        }
+        panelController.mirror.saved = { [weak activities, weak panelController, weak coordinator, weak assistant] clip, missingSound in
+            guard panelController?.mirror.stage == .idle, activities?.enabled == true else { return }
+            activities?.post(.init(id: "recording." + clip.url.lastPathComponent, kind: .recording,
+                                    source: "镜子", title: missingSound ? "录像已保存，但没有录到声音" : "录像已存到历史", primary: "回看")) { _ in
+                guard assistant?.canInteract() == true else { return false }
+                coordinator?.show()
+                return panelController?.reviewRecording(clip) == true
+            }
+        }
         assistant.start()
+        connections.start(defaults: settingsDefaults, center: activities)
+        StudioUpdater.shared.start(settingsDefaults, island: assistant.island)
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         if ProcessInfo.processInfo.environment["JOTBLOOM_UI_WALKTHROUGH"] != "1",
            (ProcessInfo.processInfo.environment["JOTBLOOM_SURFACE_PREVIEW"] != "1" || ProcessInfo.processInfo.environment["JOTBLOOM_DYNAMIC_PREVIEW"] == "1") { hotZoneController.start() }
+#elseif DEBUG
+        if companionTestFolder != nil {
+            panelController.debugSetAutomaticDismissalEnabled(false)
+            coordinator.show()
+        } else { hotZoneController.start() }
 #else
         hotZoneController.start()
 #endif
@@ -844,7 +936,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 coordinator.show(); panelController.openSettings()
             }
         }
+#if JOTBLOOM_LAB || (DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT)
+        let lab = InteractionLab.shared
+        lab.attach(to: activities)
+        lab.allowed = { [weak assistant, weak panelController] in
+            assistant?.canInteract() == true && panelController?.mirror.isFinalizing == false
+        }
+        lab.select = { [weak panelController, weak coordinator] tab, parked in
+            if coordinator?.isVisible != true { coordinator?.show() }
+            panelController?.chooseLabTab(tab, parkAfter: parked)
+        }
+        lab.hideWorkspace = { [weak coordinator] in
+            if coordinator?.isVisible == true { coordinator?.hide(restoreFocus: false) }
+        }
+#endif
+#if JOTBLOOM_LAB
+        menuBarController.onDevelopmentControls = { [weak lab] in lab?.show() }
+        lab.show()
+#else
         if freshExamples { coordinator.show() }
+#endif
         logger.info("JotBloom stage-five global search slice started")
 
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
@@ -991,6 +1102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
         settingsModel?.leaveSettings()
+        panelController?.mirror.leave()
         guard let inspirationViewModel,
               let inspirationLibraryViewModel else {
             return .terminateNow
@@ -999,6 +1111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if inspirationViewModel.hasPendingSave
             || assistantAssembly?.hasPendingWrites == true
             || fileShelfViewModel?.busy == true
+            || panelController?.mirror.isFinalizing == true
             || panelController?.studioDrop.pending == true
             || externalInspirationWriter?.hasPendingSave == true
             || !clipboardTerminationPrepared
@@ -1024,6 +1137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         pasteboardMonitor?.start()
                         return
                     }
+                    await panelController?.mirror.waitForFile()
                     await panelController?.studioDrop.drain()
                     await fileShelfViewModel?.waitForPendingOperations()
                     await inspirationViewModel.waitForPendingSave()
@@ -1080,6 +1194,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+#if JOTBLOOM_LAB || (DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT)
+        InteractionLab.shared.stop()
+#endif
+        StudioConnections.shared.stop()
+        StudioUpdater.shared.stop()
 #if DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT
         developmentVerification?.cancel()
 #endif

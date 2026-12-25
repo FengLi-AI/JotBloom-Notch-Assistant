@@ -7,6 +7,7 @@ final class ClipboardCaptureCoordinator {
     private var pendingTask: Task<Void, Never>?
     private var acceptsSnapshots = true
     private var generation = 0
+    var onColor: (UInt32) -> Void = { _ in }
 
     init(
         service: ClipboardService,
@@ -28,6 +29,12 @@ final class ClipboardCaptureCoordinator {
             do {
                 let outcome = try await service.capture(snapshot)
                 viewModel?.handleCaptureOutcome(outcome)
+                guard expected == generation, acceptsSnapshots else { return }
+                switch outcome {
+                case let .inserted(item), let .refreshed(item):
+                    if let text = item.textContent, let value = ClipboardColor.value(text) { onColor(value) }
+                case .skipped: break
+                }
             } catch {
                 viewModel?.handleCaptureFailure(error)
             }

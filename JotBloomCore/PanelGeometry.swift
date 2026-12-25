@@ -109,10 +109,19 @@ public enum PanelGeometry {
         return max(44, min(referenceInspirationInputHeight, availableHeight))
     }
 
-    /// Non-notch displays have no click or drop target. Panel layout may still use
-    /// fallback dimensions when opened through the menu bar or keyboard shortcut.
+    /// The window server accepts a whole-point origin even on Retina displays.
+    /// Rounding the origin down would borrow a pixel from the left menu item.
+    /// Inscribe both edges so a fractional notch stays centered. Visual layout
+    /// continues to use the exact auxiliary bounds from physicalNotchFrame.
+    public static func notchWindowFrame(inside notch: CGRect) -> CGRect? {
+        let x = ceil(notch.minX), y = ceil(notch.minY)
+        let width = floor(notch.maxX) - x, height = floor(notch.maxY) - y
+        guard width > 0, height > 0 else { return nil }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     public static func hotZoneFrame(for metrics: ScreenMetrics) -> CGRect? {
-        physicalNotchFrame(for: metrics)
+        physicalNotchFrame(for: metrics).flatMap { notchWindowFrame(inside: $0) }
     }
 }
 

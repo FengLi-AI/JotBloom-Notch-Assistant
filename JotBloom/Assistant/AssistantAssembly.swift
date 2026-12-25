@@ -51,6 +51,9 @@ final class AssistantAssembly {
         }
         coordinator.onUpdate = { [weak self] task in self?.updated(task) }
         coordinator.onReminder = { [weak self] values, missed in self?.showReminders(values, missed: missed) }
+        coordinator.reminders.onIncompleteSeries = { [weak self] in
+            self?.viewModel.feedback = "有重复提醒的计划不完整，已保留并稍后重试。其他提醒照常送达。"
+        }
         discoveryObservation = coordinator.$discoveries.sink { [weak self] values in
             guard let self else { return }
             self.island.discoveryGlow = !values.isEmpty
@@ -80,6 +83,7 @@ final class AssistantAssembly {
                 }
             }
             for id in Array(self.eventIDs.keys) where !active.contains(id) {
+                if self.island.activities?.enabled == true, tasks.contains(where: { $0.id == id && ($0.status == .completed || $0.status == .failed) }) { continue }
                 self.island.resolve(self.eventIDs.removeValue(forKey: id) ?? [])
             }
         }
@@ -101,9 +105,11 @@ final class AssistantAssembly {
         island.onPendingChanged = { [weak self] _ in self?.refreshPending() }
         quietObservation = coordinator.agentSettings.$quiet.removeDuplicates().sink { [weak self] in self?.island.quiet = $0 }
         island.gate.panelIsVisible = { [weak self] in self?.panelVisible() == true }
+        island.modernEvent = { [weak self] value, center in self?.deliver(value, to: center) }
         island.onAction = { [weak self] action, events in
             guard let self, self.canInteract() else { return false }
             if action.id == "dismiss" { return true }
+            if action.id == "update" { StudioUpdater.shared.present(); return true }
             if action.id == "returnToCodex", !events.isEmpty, events.allSatisfy({ $0.codexSource == .desktop }) {
                 // The click is the only action that can transfer focus. Never
                 // launch a closed host, or guess which terminal is associated.
@@ -146,6 +152,55 @@ final class AssistantAssembly {
             return false
         }
     }
+    private func deliver(_ content: IslandContent, to center: StudioActivityCenter) {
+        let id = content.id.uuidString
+        if let stored = reminderContents[content.id], let reminder = stored.0.first {
+            let recurring = reminder.recurring
+            let item = NotchNotice(id: id, kind: .reminder, source: stored.1 ? "错过的提醒" : "定时提醒",
+                                   title: reminder.title, primary: recurring ? "完成本次" : "完成",
+                                   secondary: recurring ? "查看任务" : "10 分钟后",
+                                   detail: AssistantDates.text(reminder.fireAt))
+            center.post(item) { [weak self, weak center] secondary in
+                guard let self, canInteract(), reminderEvents[content.id] == [reminder.id] else { return false }
+                if secondary && recurring {
+                    center?.closeInbox()
+                    return openTask(reminder.taskID)
+                }
+                do {
+                    try await coordinator.resolveReminders([reminder.id], snooze: secondary, snoozeMinutes: 10)
+                    reminderEvents[content.id] = nil
+                    reminderContents[content.id] = nil
+                    return true
+                } catch { viewModel.feedback = error.localizedDescription; return false }
+            }
+            return
+        }
+        // No ambient approval or intermediate "working" toast. Decisions
+        // require reviewing the actual, current question in its task.
+        let action = content.actions.first?.id
+        if content.priority == .received && content.taskID != nil && action != "showUpdates" { return }
+        let kind: NotchNotice.Kind
+        switch content.priority {
+        case .blocker: kind = .decision
+        case .failed: kind = .failed
+        case .completed: kind = .completed
+        default: kind = .reply
+        }
+        let title = content.taskID == nil ? content.compactText : content.title
+        let cta = action == "settings" ? "去设置" : kind == .completed ? "查看结果" :
+            kind == .decision ? "查看并处理" : content.taskID != nil ? "查看任务" : "查看"
+        let waiting = content.taskID.map { center.awaiting.remove($0) != nil } ?? false
+        center.post(.init(id: id, kind: kind, source: "萌生助手", title: title,
+                          primary: cta, detail: content.taskID == nil ? "" : content.compactText),
+                    untilResolved: kind == .decision && content.taskID != nil, waiting: waiting) { [weak self, weak center] _ in
+            guard let self, canInteract() else { return false }
+            center?.closeInbox()
+            if action == "settings" { return openSettings() }
+            if let id = content.taskID { return openTask(id) }
+            return openTasks()
+        }
+    }
+
     func start() {
         island.start()
         for name in [NSNotification.Name.NSSystemClockDidChange, NSNotification.Name.NSSystemTimeZoneDidChange] {
@@ -224,6 +279,7 @@ final class AssistantAssembly {
     }
     private func presentUpdated(_ task: AssistantTask, question: AssistantRuntimeQuestion? = nil) {
         island.resolve(eventIDs.removeValue(forKey: task.id) ?? [])
+        if task.status == .cancelled { island.activities?.awaiting.remove(task.id) }
         guard !paused else { return }
         let text: String
         let action: IslandAction
@@ -250,6 +306,10 @@ final class AssistantAssembly {
             policy: task.status.group == .attention ? .blocker : .completed))
     }
     private func showReminders(_ values: [AssistantReminder], missed: Bool) {
+        if island.activities?.enabled == true, values.count > 1 {
+            for value in values { showReminders([value], missed: missed) }
+            return
+        }
         let id = UUID(); reminderEvents[id] = values.map(\.id); reminderContents[id] = (values, missed)
         let text = missed ? "你不在时错过了 \(values.count) 个提醒" : values.count == 1 ? values[0].title : "\(values.count) 件事到提醒时间了"
         let actions: [IslandAction]

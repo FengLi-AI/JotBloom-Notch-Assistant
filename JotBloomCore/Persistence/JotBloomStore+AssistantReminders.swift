@@ -9,26 +9,44 @@ extension JotBloomStore {
         }
     }
     func deliverAssistantReminders(now: Int64, missed: Bool) async throws -> [AssistantReminder] {
+        try await deliverReminderBatch(now: now, missed: missed).delivered
+    }
+
+    func deliverReminderBatch(now: Int64, missed: Bool) async throws -> (delivered: [AssistantReminder], deferred: Set<String>) {
         try await performAsync { db in
             try db.transaction {
                 let row = try db.prepare("SELECT r.id,r.task_id,t.title,r.fire_at_ms,r.origin FROM assistant_reminders r JOIN assistant_tasks t ON t.id=r.task_id WHERE r.state='pending' AND r.fire_at_ms<=? AND t.status NOT IN ('completed','cancelled','failed') ORDER BY r.fire_at_ms", operation: "due_assistant_reminders")
                 try row.bind(now, at: 1); var result: [AssistantReminder] = []
                 while try row.stepRow() { result.append(.init(id: row.text(at: 0), taskID: row.text(at: 1), title: row.text(at: 2), fireAt: row.int64(at: 3), state: missed ? "missed" : "delivered", origin: AssistantReminderOrigin(rawValue: row.text(at: 4)) ?? .auto)) }
-                for index in result.indices {
-                    let pending = result[index]
-                    if let occurrence = try Self.advanceSeries(db, id: pending.taskID, actual: pending.fireAt, until: now) {
-                        result[index] = .init(id: pending.id, taskID: pending.taskID, title: pending.title, fireAt: occurrence.latest, state: pending.state, origin: pending.origin, recurring: true, endsSeries: occurrence.finished)
+                var delivered: [AssistantReminder] = []
+                var deferred: Set<String> = []
+                for pending in result {
+                    var reminder = pending
+                    // A broken series must not undo unrelated reminders due at the same time.
+                    // Roll back only that series. Database errors still fail the entire transaction.
+                    try db.execute("SAVEPOINT reminder_series", operation: "isolate_series")
+                    do {
+                        if let occurrence = try Self.advanceSeries(db, id: pending.taskID, actual: pending.fireAt, until: now) {
+                            reminder = .init(id: pending.id, taskID: pending.taskID, title: pending.title, fireAt: occurrence.latest,
+                                             state: pending.state, origin: pending.origin, recurring: true, endsSeries: occurrence.finished)
+                        }
+                    } catch AssistantError.missing, AssistantError.invalidTransition, SettingsError.responseInvalid, is DecodingError {
+                        try db.execute("ROLLBACK TO reminder_series", operation: "undo_incomplete_series")
+                        deferred.insert(pending.id)
                     }
-                    let reminder = result[index]
+                    try db.execute("RELEASE reminder_series", operation: "release_series")
+                    if deferred.contains(pending.id) { continue }
                     let update = try db.prepare("UPDATE assistant_reminders SET state=?,delivered_at_ms=?,fire_at_ms=? WHERE id=? AND state='pending'", operation: "deliver_assistant_reminder")
                     try update.bind(reminder.state, at: 1); try update.bind(now, at: 2); try update.bind(reminder.fireAt, at: 3); try update.bind(reminder.id, at: 4); try update.executeDone()
                     try Self.appendAssistantEvent(db, taskID: reminder.taskID, kind: "reminder", text: (missed ? "错过提醒：" : "到点提醒：") + AssistantDates.text(reminder.fireAt), time: now)
+                    delivered.append(reminder)
                 }
-                return result
+                return (delivered, deferred)
             }
         }
     }
-    func resolveAssistantReminders(ids: [String], snooze: Bool, now: Int64) async throws {
+    func resolveAssistantReminders(ids: [String], snooze: Bool, now: Int64, snoozeMinutes: Int = 60) async throws {
+        guard [10, 60].contains(snoozeMinutes) else { throw AssistantError.invalidTransition }
         try await performAsync { db in
             try db.transaction {
                 var tasks: Set<String> = []
@@ -43,7 +61,7 @@ extension JotBloomStore {
                     }
                     let update = try db.prepare("UPDATE assistant_reminders SET state=?,fire_at_ms=CASE WHEN ? THEN ? ELSE fire_at_ms END,origin=CASE WHEN ? THEN 'user' ELSE origin END,delivered_at_ms=CASE WHEN ? THEN NULL ELSE delivered_at_ms END WHERE id=?", operation: "resolve_reminder")
                     try update.bind(snooze ? "pending" : "acknowledged", at: 1); try update.bind(Int64(snooze ? 1 : 0), at: 2)
-                    try update.bind(now + 3_600_000, at: 3); try update.bind(Int64(snooze ? 1 : 0), at: 4); try update.bind(Int64(snooze ? 1 : 0), at: 5); try update.bind(id, at: 6); try update.executeDone()
+                    try update.bind(now + Int64(snoozeMinutes) * 60_000, at: 3); try update.bind(Int64(snooze ? 1 : 0), at: 4); try update.bind(Int64(snooze ? 1 : 0), at: 5); try update.bind(id, at: 6); try update.executeDone()
                 }
                 for id in tasks {
                     let pending = try db.prepare("SELECT id FROM assistant_reminders WHERE task_id=? AND state IN ('pending','delivered','missed') LIMIT 1", operation: "remaining_reminders")
@@ -52,7 +70,7 @@ extension JotBloomStore {
                         let complete = try db.prepare("UPDATE assistant_tasks SET status='completed',completed_at_ms=?,updated_at_ms=? WHERE id=? AND status='scheduled'", operation: "complete_reminder_task")
                         try complete.bind(now, at: 1); try complete.bind(now, at: 2); try complete.bind(id, at: 3); try complete.executeDone()
                     }
-                    try Self.appendAssistantEvent(db, taskID: id, kind: "reminderResolved", text: snooze ? "已推迟 1 小时。" : "你点了知道了。", time: now)
+                    try Self.appendAssistantEvent(db, taskID: id, kind: "reminderResolved", text: snooze ? (snoozeMinutes == 60 ? "已推迟 1 小时。" : "已推迟 10 分钟。") : "已处理本次提醒。", time: now)
                 }
             }
         }

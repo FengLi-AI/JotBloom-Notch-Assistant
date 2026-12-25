@@ -61,6 +61,18 @@ struct EventChecks {
         history.record("com.microsoft.VSCode", at: now.addingTimeInterval(0.25))
         check(!history.shouldNotify(background, now: now.addingTimeInterval(0.3)), "returning before delivery suppresses pending notice")
         check(!history.shouldNotify(background, now: now.addingTimeInterval(120)), "stale results must not alert")
+        history.record("com.google.Chrome", at: now.addingTimeInterval(1.1))
+        history.record("com.apple.TextEdit", at: now.addingTimeInterval(1.3))
+        check(abs(history.timeAway(from: .vscode, now: now.addingTimeInterval(1.5)) - 0.4) < 0.01, "switching unrelated apps does not restart grace")
+        check(!history.shouldNotify(background, now: now.addingTimeInterval(1.5)), "a fast return cancels a queued completion")
+        check(history.timeAway(from: .desktop).isInfinite, "no artificial delay for unobserved host")
+        let id = UUID().uuidString.lowercased()
+        let local = CodexCompletion(thread: id, turn: "x", completedAt: now, host: .desktop)
+        check(local.threadURL?.absoluteString == "codex://threads/" + id, "only verified local chat identifiers form desktop links")
+        let other = CodexCompletion(thread: id, turn: "x", completedAt: now, host: .terminal)
+        check(other.threadURL == nil, "terminal events do not promise desktop links")
+        let invalid = CodexCompletion(thread: "new?prompt=hello", turn: "x", completedAt: now, host: .desktop)
+        check(invalid.threadURL == nil, "arbitrary URL parameters are rejected")
         print("Codex completion adapter: \(count)/\(count) passed")
     }
 }

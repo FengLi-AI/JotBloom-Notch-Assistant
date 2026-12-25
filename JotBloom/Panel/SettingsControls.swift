@@ -6,6 +6,7 @@ struct SettingsControls: View {
     @Environment(\.isStudio) private var studio
     @ObservedObject var model: SettingsViewModel
     let section: String
+    var readPaste: () -> String? = { nil }
     @State private var removingKey: ModelSlot?
     @State private var confirmingKeyRemoval = false
 
@@ -142,16 +143,17 @@ struct SettingsControls: View {
             if let usage = model.usage { note("当前数据库与图片约 \(Self.bytes(usage.diskBytes))，另含已有升级备份。迁移前会再次检查目标空间。") }
             Button("选择新位置并迁移…") { selectDirectory() }
             note("不合并已有库，不支持网络卷或云同步。迁移期间暂停写入，完成后自动恢复。")
+            note("镜子录像单独保存在这台 Mac 上，不随资料库迁移。可在「镜子 → 历史」中查看或导出。")
             }
         }
     }
 
     private var ai: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if BloomInstall.isPreview {
-                note("独立体验版不会读取正式版密钥。这里填写的密钥仅本次运行有效，退出即清除。")
-            }
             modelCard(.main)
+            if BloomInstall.isPreview {
+                note("体验版只在本次运行中使用你填写的密钥，不读取正式版密钥。")
+            }
             card {
                 Toggle("辅助模型复用主模型地址与密钥", isOn: Binding(get: { model.value.auxiliaryUsesMain }, set: model.setAuxiliaryUsesMain)).toggleStyle(BloomToggleStyle())
                 note("辅助模型用于提示词标题、灵感标题与分类；模型名留空时，整套使用主模型。对话与对话整理使用主模型。")
@@ -173,18 +175,47 @@ struct SettingsControls: View {
     }
     private func modelCard(_ slot: ModelSlot) -> some View {
         card {
-            Text(slot == .main ? "主模型" : "辅助模型").font(BloomTypography.font(14, role: .label))
-            if slot == .main || !model.value.auxiliaryUsesMain {
-                field("接口地址（包含服务所需的 /v1 前缀）", text: slot == .main ? $model.mainURL : $model.auxiliaryURL)
+            let hasKey = slot == .main || !model.value.auxiliaryUsesMain
+            HStack {
+                Text(slot == .main ? "主模型" : "辅助模型").font(BloomTypography.font(14, role: .label))
+                if studio {
+                    Spacer(minLength: 8)
+                    StudioGlyph("lock.fill", 10).foregroundStyle(BloomTheme.muted)
+                    note(BloomInstall.isPreview ? "体验版密钥仅本次有效 · 切出后可续填 10 分钟" : "已暂停剪贴板记录 · 切出后可续填 10 分钟")
+                }
             }
-            field("模型名称", text: slot == .main ? $model.mainModel : $model.auxiliaryModel)
-            if slot == .main || !model.value.auxiliaryUsesMain {
-                HStack { Text("API Key"); Spacer(); note(model.keyDisplayStatus(slot)) }
-                SecureField("输入新密钥以替换，留空保留原密钥", text: Binding(get: { model.keyInputs[slot] ?? "" }, set: { model.keyInputs[slot] = $0; model.configurationEdited() }))
-                    .textFieldStyle(.plain).padding(10).background(studio ? StudioPalette.page : BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-                    .onSubmit { model.saveKey(slot) }.accessibilityLabel("\(slot == .main ? "主" : "辅助")模型新 API Key")
+            if studio {
+                StudioModelFields(model: model, slot: slot, hasKey: hasKey, readPaste: readPaste)
+            } else {
+                if hasKey {
+                    field("接口地址（包含服务所需的 /v1 前缀）", text: slot == .main ? $model.mainURL : $model.auxiliaryURL)
+                }
+                field("模型名称", text: slot == .main ? $model.mainModel : $model.auxiliaryModel)
+                if hasKey {
+                    HStack { Text("API Key"); Spacer(); note(model.keyDisplayStatus(slot)) }
+                    SecureField("输入新密钥以替换，留空保留原密钥", text: keyBinding(slot))
+                        .textFieldStyle(.plain).padding(10).background(BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+                        .onSubmit { model.saveKey(slot) }.accessibilityLabel("\(slot == .main ? "主" : "辅助")模型新 API Key")
+                }
+            }
+            if hasKey {
+                if let server = model.changedServer(slot) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        note("即将切换到 \(server)。保存新密钥后生效，原密钥不会自动发送。")
+                        HStack {
+                            Button("还原配置") { model.restoreProvider(slot) }
+                            if !model.pendingKeys.contains(slot) {
+                                Button("沿用原密钥") { model.reuseKey(slot, for: server) }
+                            }
+                        }.disabled(model.readingCredential || !model.testing.isEmpty)
+                    }
+                }
                 HStack {
-                    Button("更新密钥") { model.saveKey(slot) }.disabled((model.keyInputs[slot] ?? "").isEmpty || model.readingCredential || !model.testing.isEmpty)
+                    if studio {
+                        note(model.keyDisplayStatus(slot))
+                        Spacer(minLength: 8)
+                    }
+                    Button("保存密钥") { model.saveKey(slot) }.disabled((model.keyInputs[slot] ?? "").isEmpty || model.readingCredential || !model.testing.isEmpty)
                     Button("移除密钥") { removingKey = slot; confirmingKeyRemoval = true }.disabled(model.readingCredential || !model.testing.isEmpty)
                 }
             }
@@ -192,7 +223,7 @@ struct SettingsControls: View {
             if !BloomInstall.isPreview { credentialRecoveryHelp(slot, credentialSlot: effective.credentialSlot) }
             note("测试目标：\(effective.configuration.baseURL.isEmpty ? "尚未配置" : effective.configuration.baseURL)\n凭证来源：\(effective.credentialSlot == .main ? "主模型" : "辅助模型")")
             HStack {
-                Button("测试连接") { model.testConnection(slot) }.disabled(model.readingCredential || !model.testing.isEmpty)
+                Button(model.pendingKeys.contains(effective.credentialSlot) ? "测试新密钥" : "测试连接") { model.testConnection(slot) }.disabled(model.readingCredential || !model.testing.isEmpty)
                 Button("检查助手能力") { model.testConnection(slot, checkCapability: true) }
                     .disabled(model.readingCredential || !model.testing.isEmpty)
                 if model.testing.contains(slot) { Button("取消") { model.cancelTests() } }
@@ -204,6 +235,9 @@ struct SettingsControls: View {
             }
         }
     }
+    private func keyBinding(_ slot: ModelSlot) -> Binding<String> {
+        Binding(get: { model.keyInputs[slot] ?? "" }, set: { model.keyInputs[slot] = $0; model.configurationEdited() })
+    }
     private func credentialRecoveryHelp(_ slot: ModelSlot, credentialSlot: ModelSlot) -> some View {
             DisclosureGroup("密钥访问帮助（\(credentialSlot == .main ? "主模型" : "辅助模型")）") {
                 VStack(alignment: .leading, spacing: 10) {
@@ -211,14 +245,14 @@ struct SettingsControls: View {
                     Button("重新授权旧密钥…") { model.recoverKeyAccess(slot) }
                         .disabled(model.readingCredential || !model.testing.isEmpty)
                         .help("仅用户主动点击才申请旧钥匙串授权；不修改 Key，不发送模型请求")
-                    note("当前仍为旧钥匙串兼容方案；正式版存储、签名与重启免授权尚待验证。不要为消除提示而删除正在使用的 Key。")
+                    note("更新后系统可能要求重新授权。请不要为消除提示而删除正在使用的密钥。")
                 }.padding(.top, 8)
             }
     }
     private func field(_ title: String, text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).foregroundStyle(BloomTheme.muted)
-            TextField(title, text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = $0; model.configurationEdited() }), onEditingChanged: { editing in if !editing { _ = model.commitModelEdits() } })
+            TextField(title, text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = $0; model.configurationEdited() }), onEditingChanged: { editing in if !editing { model.commitOnBlur() } })
                 .onSubmit { _ = model.commitModelEdits() }
                 .textFieldStyle(.plain).padding(10).background(studio ? StudioPalette.page : BloomTheme.raised, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityLabel(title)
@@ -261,9 +295,139 @@ struct SettingsControls: View {
     private static func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .decimal) }
 }
 
-struct SettingsOperationFeedback: View {
+/// Keep all three fields in the compact panel. The clipboard is read only
+/// by a deliberate press, never by hover, validation or a SwiftUI refresh.
+private struct StudioModelFields: View {
     @ObservedObject var model: SettingsViewModel
+    let slot: ModelSlot
+    let hasKey: Bool
+    let readPaste: () -> String?
+    private enum Field: String { case address = "接口地址", name = "模型名称", key = "API Key" }
+    @FocusState private var focus: Field?
+    @State private var receipt: Field?
+    @State private var receiptID = UUID()
+    @State private var pasteError: String?
+    private var prefix: String { slot == .main ? "主模型" : "辅助模型" }
+
     var body: some View {
+        VStack(spacing: 0) {
+            if hasKey {
+                row(.address, "https://…/v1", slot == .main ? $model.mainURL : $model.auxiliaryURL)
+                Divider().padding(.horizontal, 12)
+            }
+            row(.name, slot == .main ? "填写服务商提供的模型 ID" : "留空使用主模型", slot == .main ? $model.mainModel : $model.auxiliaryModel)
+            if hasKey {
+                Divider().padding(.horizontal, 12)
+                row(.key, "输入新密钥，留空沿用原密钥", Binding(get: { model.keyInputs[slot] ?? "" },
+                                                          set: { model.keyInputs[slot] = $0 }))
+            }
+        }
+        .background(StudioPalette.page, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .task(id: receiptID) {
+            guard receipt != nil || pasteError != nil else { return }
+            try? await Task.sleep(for: .seconds(pasteError == nil ? 1.3 : 3))
+            if !Task.isCancelled { receipt = nil; pasteError = nil }
+        }
+        if let pasteError {
+            Text(pasteError).font(.system(size: 11.5)).foregroundStyle(StudioPalette.attention)
+        }
+    }
+
+    private func row(_ field: Field, _ prompt: String, _ value: Binding<String>) -> some View {
+        let binding = Binding(get: { value.wrappedValue }, set: {
+            value.wrappedValue = $0
+            receipt = nil
+            pasteError = nil
+            model.configurationEdited()
+        })
+        let label = prefix + field.rawValue
+        return HStack(spacing: 8) {
+            Text(field.rawValue).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(focus == field ? StudioPalette.signal : StudioPalette.secondary)
+                .frame(width: 62, alignment: .leading)
+            Group {
+                if field == .key {
+                    SecureField(prompt, text: binding).onSubmit { model.saveKey(slot) }
+                } else {
+                    TextField(prompt, text: binding, onEditingChanged: { if !$0 { model.commitOnBlur() } })
+                        .onSubmit { _ = model.commitModelEdits() }
+                }
+            }
+            .textFieldStyle(.plain).font(.system(size: 13)).lineLimit(1)
+            .focused($focus, equals: field)
+            .accessibilityLabel(label)
+            StudioTool(title: "粘贴" + label, symbol: receipt == field ? "checkmark" : "doc.on.clipboard",
+                       active: receipt == field, size: 28) {
+                let input = readPaste()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                receiptID = UUID()
+                receipt = nil
+                guard !input.isEmpty, !input.contains(where: \.isNewline), input.utf8.count <= 8192 else {
+                    pasteError = "请先复制一行\(field.rawValue)。"
+                    return
+                }
+                switch field {
+                case .address:
+                    guard (try? ModelEndpoint.normalize(input)) != nil else {
+                        pasteError = "请复制完整的接口地址。"
+                        return
+                    }
+                case .name:
+                    guard !input.contains("://"), !input.hasPrefix("sk-"), !input.hasPrefix("Bearer ") else {
+                        pasteError = "请只复制模型名称，地址和密钥有各自的输入框。"
+                        return
+                    }
+                case .key:
+                    guard !input.contains("://"), !input.contains(where: \.isWhitespace) else {
+                        pasteError = "请只复制密钥，去掉空格和其他文字。"
+                        return
+                    }
+                }
+                binding.wrappedValue = input
+                receipt = field
+                focus = field
+            }
+        }
+        .padding(.leading, 13).padding(.trailing, 6)
+        .frame(height: 36)
+    }
+}
+
+struct SettingsOperationFeedback: View {
+    @Environment(\.isStudio) private var studio
+    @ObservedObject var model: SettingsViewModel
+    let leave: (SettingsViewModel.KeyExit) -> Void
+
+    var body: some View {
+        if !studio || model.keyExit != nil || model.feedback != nil || model.busy {
+            if studio { Divider() }
+            Group {
+                if let destination = model.keyExit, !model.pendingKeys.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(model.pendingKeys.count > 1 ? "有两项密钥未保存" : "新密钥还没保存")
+                            .font(BloomTypography.font(12, role: .label))
+                        Spacer(minLength: 2)
+                        Button("继续编辑") { model.keyExit = nil }
+                        Button("不保存密钥") {
+                            model.discardKeyDrafts()
+                            leave(destination)
+                        }
+                        Button("保存并离开") {
+                            model.keyExit = nil
+                            model.saveKeys(model.pendingKeys) { leave(destination) }
+                        }.buttonStyle(BloomButtonStyle(primary: true))
+                    }
+                    .buttonStyle(BloomButtonStyle())
+                    .disabled(model.busy || model.readingCredential || !model.testing.isEmpty)
+                } else {
+                    message
+                }
+            }
+            .padding(.horizontal, studio ? 28 : 0)
+            .padding(.vertical, studio ? 8 : 0)
+        }
+    }
+
+    private var message: some View {
         HStack(spacing: 8) {
             if model.busy { ProgressView().controlSize(.small) }
             Text(model.feedback ?? "普通设置即时生效；文字配置在提交或失焦后校验保存。")

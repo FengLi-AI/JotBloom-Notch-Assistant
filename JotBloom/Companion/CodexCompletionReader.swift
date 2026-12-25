@@ -26,6 +26,11 @@ struct CodexCompletion: Sendable {
     let completedAt: Date
     let host: CodexHost
     var key: String { thread + "/" + turn }
+    var threadURL: URL? {
+        guard host == .desktop, let id = UUID(uuidString: thread),
+              id.uuidString.lowercased() == thread.lowercased() else { return nil }
+        return URL(string: "codex://threads/" + id.uuidString.lowercased())
+    }
 }
 
 /// Reads only newly appended records; never writes Codex config or session files.
@@ -132,11 +137,21 @@ struct CodexForegroundHistory {
         changes.append((date, bundle))
         if changes.count > 256 { changes.removeFirst() }
     }
+    /// Only an observed switch *away from this host* starts a grace period.
+    /// Moving between unrelated apps never postpones a result.
+    func timeAway(from host: CodexHost, now: Date = Date()) -> TimeInterval {
+        guard let recent = changes.lastIndex(where: { $0.1.map(host.bundleIDs.contains) == true })
+        else { return .infinity }
+        guard recent + 1 < changes.count else { return 0 }
+        return max(0, now.timeIntervalSince(changes[recent + 1].0))
+    }
     func shouldNotify(_ event: CodexCompletion, now: Date = Date()) -> Bool {
         guard now.timeIntervalSince(event.completedAt) < 60,
               let current = changes.last?.1, !event.host.bundleIDs.contains(current),
               let previous = changes.last(where: { $0.0 <= event.completedAt })?.1,
-              !event.host.bundleIDs.contains(previous) else { return false }
+              !event.host.bundleIDs.contains(previous),
+              !changes.contains(where: { $0.0 > event.completedAt && $0.1.map(event.host.bundleIDs.contains) == true })
+        else { return false }
         return true
     }
 }

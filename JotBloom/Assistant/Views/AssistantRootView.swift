@@ -27,7 +27,8 @@ struct AssistantRootView: View {
                          onConvert: model.convert, onOpenTask: { panel.openAssistantTask(id: $0, fromList: panel.assistantRoute == .tasks) })
             case let .detail(id, fromList):
                 TaskDetailView(model: model, taskID: id, onSettings: { chat.onOpenSettings?() },
-                               onBack: { panel.assistantRoute = fromList ? .tasks : .conversation }, onCopy: onCopy)
+                               onBack: { panel.assistantRoute = fromList ? .tasks : .conversation }, onCopy: onCopy,
+                               activityCenter: panel.activities)
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -168,6 +169,7 @@ struct TaskDetailView: View {
     let onSettings: () -> Void
     let onBack: () -> Void
     var onCopy: (String) -> Bool = { _ in false }
+    var activityCenter: StudioActivityCenter?
     @State private var allEvents = false
     @State private var deleting = false
     @State private var copied = false
@@ -187,6 +189,9 @@ struct TaskDetailView: View {
                             Text(task.status.title).font(BloomTypography.font(12))
                                 .foregroundStyle(studio ? (task.status.group == .attention ? StudioPalette.attention : StudioPalette.signal) : BloomTheme.muted)
                                 .fixedSize()
+                        }
+                        if studio, task.status.group == .active, let activityCenter {
+                            WaitForResultButton(center: activityCenter, taskID: taskID)
                         }
                         if studio, task.scope == nil, let summary = task.resultSummary, !summary.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {

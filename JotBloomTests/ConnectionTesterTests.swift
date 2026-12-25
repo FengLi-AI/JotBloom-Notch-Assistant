@@ -68,8 +68,11 @@ final class ConnectionTesterTests: XCTestCase {
         }
         let count = await transport.requests.count; XCTAssertEqual(count, 0)
     }
-    func testDeepSeekOptionsAreRestrictedToOfficialV4Endpoint() async throws {
+    func testDeepSeekOptionsAreRestrictedToKnownModelsOnOfficialEndpoint() async throws {
         for (base, model, expected) in [
+            ("https://api.deepseek.com", "deepseek-flash", true),
+            ("https://api.deepseek.com/v1", "deepseek-flash-beta", false),
+            ("https://gateway.invalid/v1", "deepseek-flash", false),
             ("https://api.deepseek.com", "deepseek-v4-flash", true),
             ("https://api.deepseek.com/v1/", "deepseek-v4-pro", true),
             ("https://api.deepseek.com.attacker.invalid", "deepseek-v4-flash", false),
@@ -82,6 +85,30 @@ final class ConnectionTesterTests: XCTestCase {
             let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as? [String: Any])
             XCTAssertEqual((body["thinking"] as? [String: String])?["type"], expected ? "disabled" : nil)
             XCTAssertEqual(body["max_tokens"] as? Int, 128)
+        }
+    }
+    func testStructuredTasksHandleNullFieldsButRejectTruncationAndToolCalls() async throws {
+        for (reason, calls, expected) in [
+            ("stop", "null", nil as SettingsError?),
+            ("length", "null", .responseTruncated),
+            ("tool_calls", "null", .responseInvalid),
+            ("stop", "[{}]", .responseInvalid),
+            ("stop", "{}", .responseInvalid)
+        ] {
+            let envelope = #"{"choices":[{"finish_reason":"\#(reason)","message":{"role":"assistant","content":"{}","function_call":null,"tool_calls":\#(calls)}}]}"#
+            let transport = ScriptedTransport([.success((Data(envelope.utf8), 200))])
+            do {
+                let text = try await AIJSONTask(transport: transport).run(instructions: "返回 JSON", content: "样例",
+                    configuration: .init(baseURL: "https://api.deepseek.com/v1", model: "deepseek-flash"), key: "fixture")
+                XCTAssertNil(expected)
+                XCTAssertEqual(text, "{}")
+            } catch { XCTAssertEqual(error as? SettingsError, expected) }
+            let requests = await transport.requests
+            XCTAssertEqual(requests.count, 1)
+            let data = try XCTUnwrap(requests.first?.httpBody)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual((body["thinking"] as? [String: String])?["type"], "disabled")
+            XCTAssertEqual(body["max_tokens"] as? Int, 256)
         }
     }
     func testReasoningTruncationAndEmptyAnswerAreDistinctAndNeverRetried() async {
