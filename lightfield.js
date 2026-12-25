@@ -42,7 +42,8 @@
     clipboard:{title:'刚复制过的，还在这里。',description:'回看文字和图片，按日期筛选。文字可另存为灵感或提示词。',image:'clipboard',label:'剪贴板历史'},
     prompts:{title:'好用的提示词，值得再用一次。',description:'收藏、编辑、另存，拖动排好顺序。下次需要时，直接复制常用提示词。',image:'prompts',label:'提示词库'},
     library:{title:'散落的灵感，慢慢连起来。',description:'按文章、作品、产品与 idea 分类回看，继续编辑，也可以把灵感交给助手。',image:'library',label:'灵感库'},
-    search:{title:'记得一点，就能再找到。',description:'搜索灵感、剪贴板和提示词，或直接打开常用工具和设置。',image:'search',label:'统一搜索'}
+    search:{title:'记得一点，就能再找到。',description:'搜索灵感、剪贴板和提示词，或直接打开常用工具和设置。',image:'search',label:'统一搜索',version:'1.3.0'},
+    extensions:{title:'看一眼，回到正在做的事。',description:'后台放着歌，轻点音波回到播放器。戴上蓝牙耳机、文件导出完成，或 Codex 有了结果，也能在屏幕顶部看到提示。后台播放需要 macOS 14.2 或更高版本。',image:'extensions',label:'提醒与联动',version:'1.3.0'}
   };
   const tabs=[...document.querySelectorAll('[data-feature]')],img=document.querySelector('#feature-image');
   let previewTheme='dark',selectedFeature='assistant',pictureRevision=0;
@@ -50,11 +51,11 @@
   const themeButtons=[...document.querySelectorAll('[data-preview-theme]')];
   async function renderPicture(){
     const ticket=++pictureRevision,f=features[selectedFeature],theme=previewTheme;
-    const src=`assets/1.2.1/${theme}-${f.image}.png`,next=new Image();next.src=src;
+    const src=`assets/${f.version||'1.2.1'}/${theme}-${f.image}.png`,next=new Image();next.src=src;
     themeButtons.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.previewTheme===theme)));
     try{await next.decode();}catch{if(ticket===pictureRevision)document.querySelector('#feature-label').textContent='截图加载未完成，请重试';return;}
     if(ticket!==pictureRevision)return;
-    img.src=src;img.alt=`萌生 Mac 1.2.1 ${theme==='light'?'浅色':'深色'} · ${f.label}原生界面截图`;
+    img.src=src;img.alt=`萌生 Mac ${theme==='light'?'浅色':'深色'} · ${f.label}原生界面截图`;
     document.querySelector('.screenshot-button').dataset.theme=theme;
     document.querySelector('#feature-label').textContent=f.label;
     if(!reduced.matches)img.animate([{opacity:.3},{opacity:1}],{duration:360,easing:'cubic-bezier(.22,1,.36,1)'});
@@ -102,7 +103,20 @@
   }
   questions.forEach(q=>q.querySelector('summary').addEventListener('click',e=>{e.preventDefault();switchQuestion(activeQuestion===q?null:q);}));
   reserveAnswers();document.fonts.ready.then(reserveAnswers);
-  let questionWidth=questionBox.clientWidth;new ResizeObserver(()=>{if(questionWidth===questionBox.clientWidth)return;questionWidth=questionBox.clientWidth;switchQuestion(activeQuestion,false);reserveAnswers();}).observe(questionBox);
+  let questionWidth=questionBox.clientWidth,questionFrame=0;
+  // Measuring answers changes the observed box. Resize on the next frame,
+  // outside WebKit's current resize notification cycle.
+  new ResizeObserver(()=>{
+    if(questionFrame||questionWidth===questionBox.clientWidth)return;
+    questionFrame=requestAnimationFrame(()=>{
+      questionFrame=0;
+      const width=questionBox.clientWidth;
+      if(width===questionWidth)return;
+      questionWidth=width;
+      switchQuestion(activeQuestion,false);
+      reserveAnswers();
+    });
+  }).observe(questionBox);
   reduced.addEventListener('change',()=>{switchQuestion(activeQuestion,false);reserveAnswers();});
 
   // Center each explicit line by its text glyphs, assigning punctuation no weight.
