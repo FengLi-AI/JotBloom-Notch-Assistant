@@ -16,7 +16,14 @@ struct LabView: View {
             HStack(spacing: 8) {
                 HStack(spacing: 8) {
                     StudioMark(side: 20)
+#if JOTBLOOM_LAB
+                    Text("萌生").font(.system(size: 14, weight: .semibold)).fixedSize()
+                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "体验版")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(secondary)
+                        .fixedSize()
+#else
                     Text("联动体验").font(.system(size: 14, weight: .semibold)).fixedSize()
+#endif
                     Spacer(minLength: 0)
                 }.frame(height: 33).overlay(LabDragArea())
                 HStack(spacing: 0) {
@@ -40,6 +47,9 @@ struct LabView: View {
                 tool("arrow.counterclockwise", label: "重置模拟事件", action: lab.reset)
                 tool("xmark", label: "隐藏体验台，可从萌生菜单栏右键重新打开", action: lab.hide)
             }.frame(height: 33)
+#if JOTBLOOM_LAB
+            screenControls
+#endif
             VStack(spacing: 8) {
                 switch lab.page {
                 case .daily:
@@ -113,7 +123,7 @@ struct LabView: View {
             }.padding(.leading, 5).frame(height: 18).overlay(LabDragArea())
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 17).frame(width: 480, height: 242)
+        .padding(.horizontal, 17).frame(width: InteractionLab.size.width, height: InteractionLab.size.height)
         .background(Color(red: 0.067, green: 0.073, blue: 0.089).opacity(0.98),
                     in: RoundedRectangle(cornerRadius: 27, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 27, style: .continuous).strokeBorder(.white.opacity(0.17), lineWidth: 0.65).allowsHitTesting(false))
@@ -121,6 +131,53 @@ struct LabView: View {
         .animation(reduce ? nil : .easeInOut(duration: 0.18), value: lab.page)
         .animation(reduce ? nil : .easeOut(duration: 0.14), value: lab.status)
     }
+
+#if JOTBLOOM_LAB
+    private var screenControls: some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 0) {
+                ForEach(LabScreen.allCases, id: \.self) { screen in
+                    let selected = lab.screen == screen
+                    Button {
+                        lab.switchScreen(screen)
+                    } label: {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(lineWidth: 1.35)
+                                .frame(width: 18, height: 13)
+                                .overlay(alignment: .top) {
+                                    if screen == .notch {
+                                        RoundedRectangle(cornerRadius: 1).frame(width: 7, height: 3.5)
+                                    } else if screen == .island {
+                                        Capsule().frame(width: 6, height: 2).padding(.top, 3)
+                                    }
+                                }
+                            Text(screen.rawValue).font(.system(size: 12.5, weight: .medium)).fixedSize()
+                        }
+                        .foregroundStyle(selected ? .white : secondary)
+                        .frame(maxWidth: .infinity).frame(height: 33)
+                        .background {
+                            if selected {
+                                Capsule().fill(StudioPalette.solid)
+                                    .matchedGeometryEffect(id: "display", in: tabs)
+                            }
+                        }.contentShape(Capsule())
+                    }
+                    .buttonStyle(StudioPress(hoverFill: .white.opacity(0.08), radius: 17))
+                    .accessibilityLabel(screen.rawValue).accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(3).background(.white.opacity(0.055), in: Capsule())
+            .animation(reduce ? nil : StudioPalette.motion, value: lab.screen)
+            Button(action: lab.openNote) {
+                Label("打开速记", systemImage: "square.and.pencil")
+                    .font(.system(size: 12.5, weight: .medium)).foregroundStyle(accent)
+                    .frame(width: 105, height: 39)
+                    .background(accent.opacity(0.105), in: Capsule())
+            }.buttonStyle(StudioPress(radius: 20))
+        }
+    }
+#endif
 
     private func tool(_ symbol: String, label: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {

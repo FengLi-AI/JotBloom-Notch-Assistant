@@ -14,7 +14,7 @@ final class AssistantIslandController {
 
     private func updateActivityMode() {
         activities?.configure(conditions: gate.conditions, reserved: gate.reservedForCapture,
-                              parked: parkedFrame() != nil, quiet: quiet, preferences: preferences(),
+                              parked: parkedFrame(), quiet: quiet, preferences: preferences(),
                               reduced: appReducesMotion() || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 

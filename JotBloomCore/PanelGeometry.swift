@@ -9,6 +9,9 @@ public struct ScreenMetrics: Equatable {
     public let visibleFrame: CGRect
     public let safeTop: CGFloat
     public let hasSystemIsland: Bool
+    /// The built-in camera's reserved area, before applying the user's placement.
+    public let islandEntry: CGRect?
+    public var cameraIsland: CGRect? { islandEntry?.insetBy(dx: 0, dy: CameraIsland.hitPadding) }
 
     public init(
         frame: CGRect,
@@ -26,6 +29,8 @@ public struct ScreenMetrics: Equatable {
         self.visibleFrame = visibleFrame ?? frame
         self.safeTop = safeTop
         self.hasSystemIsland = hasSystemIsland
+        self.islandEntry = hasSystemIsland ? CameraIsland.receiver(in: frame, safeTop: safeTop,
+            left: auxiliaryTopLeftArea, right: auxiliaryTopRightArea) : nil
     }
 }
 public enum PanelGeometry {
@@ -43,11 +48,11 @@ public enum PanelGeometry {
     }
 
     public static func notchWidth(for metrics: ScreenMetrics) -> CGFloat {
-        physicalNotchFrame(for: metrics)?.width ?? fallbackNotchWidth
+        metrics.islandEntry?.width ?? physicalNotchFrame(for: metrics)?.width ?? fallbackNotchWidth
     }
 
     public static func physicalNotchFrame(for metrics: ScreenMetrics) -> CGRect? {
-        // A system-owned Dynamic Island is never a click, drag or companion target.
+        // Keep the pill separate from the classic notch and desktop companions.
         guard !metrics.hasSystemIsland, let left = metrics.auxiliaryTopLeftArea,
               let right = metrics.auxiliaryTopRightArea else {
             return nil
@@ -120,8 +125,13 @@ public enum PanelGeometry {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    public static func hotZoneFrame(for metrics: ScreenMetrics) -> CGRect? {
-        physicalNotchFrame(for: metrics).flatMap { notchWindowFrame(inside: $0) }
+    public static func hotZoneFrame(for metrics: ScreenMetrics, preferences: PanelPreferences = .init()) -> CGRect? {
+        guard !preferences.reservesSystemIsland else { return nil }
+        if metrics.hasSystemIsland {
+            guard preferences.edition == .modern, preferences.placement == .automatic else { return nil }
+            return metrics.islandEntry
+        }
+        return physicalNotchFrame(for: metrics).flatMap { notchWindowFrame(inside: $0) }
     }
 }
 

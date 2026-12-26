@@ -13,7 +13,16 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
     enum Page: String, CaseIterable { case daily = "日常", replies = "等回复", links = "联动" }
     @Published var page = Page.daily
     @Published private(set) var reduced = false
+#if JOTBLOOM_LAB
+    static let size = NSSize(width: 480, height: 294)
+    @Published private(set) var screen = ScreenLocator.labScreen
+    @Published private(set) var status = "菜单栏下方是模拟刘海，点击或按住下滑试试。"
+    private var cutout: LabPanel?
+    var displayChanged: (Bool) -> Void = { _ in }
+#else
+    static let size = NSSize(width: 480, height: 242)
     @Published private(set) var status = "点场景看顶部反馈，拖动标题可移动体验台。"
+#endif
     @Published private(set) var pinned = BloomInstall.defaults.bool(forKey: "lab.pinned")
     @Published private(set) var player = false
     @Published private(set) var waiting = false
@@ -53,7 +62,76 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
         BloomInstall.defaults.set(NSStringFromPoint(window.frame.origin), forKey: "lab.origin")
     }
 
-    @objc private func screensChanged(_ note: Notification) { fitToScreens() }
+    @objc private func screensChanged(_ note: Notification) {
+        fitToScreens()
+#if JOTBLOOM_LAB
+        updateCutout()
+#endif
+    }
+
+#if JOTBLOOM_LAB
+    func switchScreen(_ next: LabScreen) {
+        guard allowed() else { status = "请先完成当前操作。"; return }
+        guard center?.enabled == true else { status = "请在设置里切回新版界面。"; return }
+        let showingSignal = center?.signal != nil || player
+        ScreenLocator.labScreen = next
+        screen = next
+        updateCutout()
+        displayChanged(showingSignal)
+        switch next {
+        case .notch: status = "菜单栏下方是模拟刘海，点击或按住下滑试试。"
+        case .island: status = "移入模拟胶囊查看两翼，点按开合，按住下拉选择快捷入口。"
+        case .plain: status = "点外面收为悬浮条，拖动横条可移动，点 × 隐藏。"
+        }
+    }
+
+    func openNote() {
+        guard allowed() else { status = "请先完成当前操作。"; return }
+        select(.inspiration, false)
+        status = "点左上角「萌生」切换工具，也可以按住拖选。"
+    }
+
+    // Paint only. The same receiver owns hover, press and drag for both shapes.
+    private func updateCutout() {
+        guard let primary = NSScreen.screens.first,
+              let rect = screen.cutout(in: ScreenLocator.metrics(for: primary)) else {
+            cutout?.orderOut(nil)
+            return
+        }
+        // WindowServer rounds window origins to whole points. Place the
+        // half-point edges inside a transparent canvas so Retina keeps 62 px.
+        let canvas = screen == .island ? rect.integral : rect
+        let marker = cutout ?? LabPanel(contentRect: canvas, styleMask: [.borderless, .nonactivatingPanel],
+                                        backing: .buffered, defer: false)
+        marker.isReleasedWhenClosed = false
+        marker.isOpaque = false
+        marker.hasShadow = false
+        marker.backgroundColor = .clear
+        marker.ignoresMouseEvents = true
+        marker.hidesOnDeactivate = false
+        marker.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 5)
+        marker.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        marker.setFrame(canvas, display: false)
+        let sensor = NSView(frame: CGRect(origin: .zero, size: canvas.size))
+        sensor.wantsLayer = true
+        if screen == .island {
+            let pill = CAShapeLayer()
+            pill.contentsScale = primary.backingScaleFactor
+            pill.frame = sensor.bounds
+            let ink = rect.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+            pill.path = PanelContour.path(in: ink, attached: false, radius: ink.height / 2, shoulder: 0)
+            pill.fillColor = NSColor.black.cgColor
+            sensor.layer?.addSublayer(pill)
+        } else {
+            sensor.layer?.backgroundColor = NSColor.black.cgColor
+            sensor.layer?.cornerRadius = 10
+            sensor.layer?.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+        }
+        marker.contentView = sensor
+        marker.orderFrontRegardless()
+        cutout = marker
+    }
+#endif
 
     private func fitToScreens() {
         guard let window else { return }
@@ -72,8 +150,11 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func show() {
+#if JOTBLOOM_LAB
+        updateCutout()
+#endif
         if let window { fitToScreens(); window.orderFrontRegardless(); return }
-        let size = NSSize(width: 480, height: 242)
+        let size = Self.size
         let screen = NSScreen.screens.first(where: {
             PanelGeometry.physicalNotchFrame(for: ScreenLocator.metrics(for: $0)) != nil
         }) ?? ScreenLocator.screenUnderMouse()
@@ -111,6 +192,10 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
     func hide() { window?.orderOut(nil) }
     func stop() {
         turn?.cancel()
+#if JOTBLOOM_LAB
+        cutout?.close()
+        cutout = nil
+#endif
         NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         window?.delegate = nil
         window?.orderOut(nil)
@@ -181,7 +266,7 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func reply(two: Bool = false, keepPanel: Bool = false) {
-        guard begin(two ? "点顶部数字，分别查看两条模拟对话。" : "点顶部的 Codex 标志，回到这条模拟对话。", keepPanel: keepPanel) else { return }
+        guard begin(two ? "点数字展开动态，再点「逐条查看」。" : "点 Codex 图标展开，再点「查看回复」。", keepPanel: keepPanel) else { return }
         sendReply("A", wait: waiting)
         if two { sendReply("B", wait: waiting) }
         waiting = false
@@ -230,7 +315,7 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
             status = "来源已撤回请求，顶部标记同步消失。"
             return
         }
-        guard begin("等待确认时会留下标记。点右侧回来源，或在这里撤回。", keepPanel: park) else { return }
+        guard begin("点右侧图标展开确认请求，也可以在这里撤回。", keepPanel: park) else { return }
         if park { select(.inspiration, true) }
         sendDecision()
     }
@@ -246,7 +331,7 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func mail(writing: Bool = false) {
-        guard begin(writing ? "写速记时来信。点右上角「…」→「最近动态」。" : "点信封回到模拟邮箱。", keepPanel: writing) else { return }
+        guard begin(writing ? "写速记时来信。点右上角「…」→「最近动态」。" : "点信封展开，再选择是否打开模拟邮箱。", keepPanel: writing) else { return }
         if writing { select(.inspiration, false) }
         center?.post(.init(id: "demo.mail", kind: .mail, source: "QQ 邮箱", title: "收到工作室的来信", primary: "打开邮件"),
                      delay: writing ? 0.75 : 0) { [weak self] _ in
@@ -266,7 +351,7 @@ final class InteractionLab: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func moment(_ kind: NotchNotice.Kind, _ title: String, _ action: String, _ result: String) {
-        guard begin("点右边的图标试试。") else { return }
+        guard begin("点右侧图标展开详情，再点按钮执行。") else { return }
         center?.post(.init(id: "demo." + kind.rawValue, kind: kind, source: "联动体验", title: title, primary: action,
                            color: kind == .color ? 0x28adec : nil)) { [weak self] _ in
             self?.status = result

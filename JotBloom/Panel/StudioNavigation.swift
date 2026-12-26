@@ -83,7 +83,7 @@ struct StudioHeader: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let sensor = state.anchor == .notch ? state.notchWidth + 8 : min(88, proxy.size.width * 0.18)
+            let sensor = state.usesCamera ? state.notchWidth + 8 : min(88, proxy.size.width * 0.18)
             let wing = max(1, (proxy.size.width - sensor) / 2)
             HStack(spacing: 0) {
                 HStack(spacing: 0) {
@@ -154,26 +154,17 @@ struct StudioHeader: View {
     }
 
     private var switcher: some View {
-        Menu {
-            ForEach(state.preferences.order, id: \.self) { item in
-                Button {
-                    if let tab = PanelTab(rawValue: item.rawValue) { select(tab) }
-                } label: { Label(item.studioTitle, systemImage: item.studioSymbol) }
-                if item == .chat {
-                    Button { select(.mirror) } label: { Label("镜子", systemImage: "camera") }
-                }
+        HStack(spacing: 7) {
+            StudioMark(open: !draft.isSaving, side: 25).opacity(sharingMark ? 0 : 1)
+            Text("萌生").font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(StudioPalette.text).fixedSize()
+            StudioGlyph("chevron.down", 9, weight: .bold).foregroundStyle(StudioPalette.tertiary)
+        }.padding(.horizontal, 7).frame(height: side).fixedSize()
+            .accessibilityHidden(true)
+            .overlay {
+                StudioToolSwitcher(order: state.preferences.order, select: select,
+                                   tasks: { state.onOpenTasks?() })
             }
-            Divider()
-            Button { state.onOpenTasks?() } label: { Label("任务与提醒", systemImage: "checklist") }
-        } label: {
-            HStack(spacing: 7) {
-                StudioMark(open: !draft.isSaving, side: 25).opacity(sharingMark ? 0 : 1)
-                Text("萌生").font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(StudioPalette.text).fixedSize()
-                StudioGlyph("chevron.down", 9, weight: .bold).foregroundStyle(StudioPalette.tertiary)
-            }.padding(.horizontal, 7).frame(height: side)
-        }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(StudioPress(radius: 16)).fixedSize()
-            .accessibilityLabel("速记，切换工具").help("切换工具")
     }
 
     private var more: some View {
@@ -196,7 +187,7 @@ struct StudioHeader: View {
     }
 
     @ViewBuilder private var center: some View {
-        if state.anchor == .notch {
+        if state.usesCamera {
             // The physical camera toggles visibility. The wider grip below
             // it remains pull-only and never highlights the parking button.
             StudioPull(sensor: true, camera: state.cameraFrame,
@@ -234,9 +225,10 @@ struct StudioStrip: View {
     @State private var hover = false
     var sharingMark = false
     var sharingGrip = false
-    private var home: Bool { state.selectedTab == .inspiration }
+    private var home: Bool { !state.isSettingsOpen && state.selectedTab == .inspiration }
     private var saved: Bool { home && draft.feedback?.savedID != nil && draft.text.isEmpty }
     private var title: String {
+        if state.isSettingsOpen { return "设置" }
         if home {
             if saved { return "已保存" }
             if draft.feedback?.kind == .error { return "未保存" }
@@ -249,7 +241,7 @@ struct StudioStrip: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let gap = state.anchor == .notch ? state.notchWidth : state.anchor == .floating ? 33.0 : 20.0
+            let gap = state.usesCamera ? state.notchWidth : state.anchor == .floating ? 33.0 : 20.0
             // Anchor each wing to the edge of the moving surface. Widen only
             // the unoccupied middle, never the labels or button hit regions.
             let extra = state.stripSize.width > 0 ? max(0, geometry.size.width - state.stripSize.width) : 0
@@ -276,7 +268,7 @@ struct StudioStrip: View {
                             .opacity(sharingGrip ? 0 : 1)
                         StudioGrip { state.onDragWindow?($0) }
                     }.frame(width: center).help("拖动工具条，双击复位")
-                } else if state.anchor == .island {
+                } else if state.anchor == .island && !state.usesCamera {
                     Capsule().fill(StudioPalette.tertiary.opacity(0.6)).frame(width: gap, height: 3)
                         .opacity(sharingGrip ? 0 : 1)
                         .frame(width: center)
@@ -294,7 +286,9 @@ struct StudioStrip: View {
                         .help("轻点或下拉继续")
                 }
                 HStack(spacing: 3) {
-                    if home && (saved || draft.isSaving) {
+                    if state.isSettingsOpen {
+                        StudioTool(title: "继续设置", symbol: "slider.horizontal.3", size: 32) { state.onRestore?() }
+                    } else if home && (saved || draft.isSaving) {
                         StudioTool(title: saved ? "已收录，打开灵感库" : "保存中", symbol: "rectangle.stack",
                                    active: saved, size: 32) { select(.inspirationLibrary) }
                             .disabled(draft.isSaving)

@@ -420,7 +420,11 @@ struct PanelSettingsView: View {
     private var placementNote: String {
         switch state.anchor {
         case .notch: return "从刘海展开，保留两侧操作区。"
-        case .island: return "让出系统区域，用快捷键或菜单栏唤起。"
+        case .island:
+            if state.usesCamera {
+                return "点按胶囊打开萌生，下拉选工具。选「灵动岛下方」保留系统手势。"
+            }
+            return "让出系统区域，用快捷键或菜单栏唤起。"
         case .floating: return "拖动顶部短线可移动，双击复位。"
         }
     }

@@ -30,14 +30,186 @@ final class PanelLayoutTests: XCTestCase {
         }
     }
 
-    func testActivityGeometryAvoidsSystemIslandAndFullScreenRequiresIntent() throws {
+    func testUnusableCameraSlotFallsBackBelowSystemIslandAndFullScreenRequiresIntent() throws {
         let g = try XCTUnwrap(ActivityGeometry(metrics: metrics(island:true), placement:.automatic))
         XCTAssertFalse(g.attached)
+        XCTAssertFalse(g.usesCamera)
+        XCTAssertNil(PanelGeometry.hotZoneFrame(for: metrics(island: true)))
         XCTAssertTrue(g.systemIsland)
         XCTAssertLessThan(g.compact.maxY,metrics().visibleFrame.maxY)
         XCTAssertTrue(HotZoneAvailabilityPolicy.isEnabled(panelVisible:false,hasPhysicalNotch:true,fullScreenState:.fullScreen, manualEntryInFullScreen:true))
         XCTAssertFalse(HotZoneAvailabilityPolicy.isEnabled(panelVisible:false,hasPhysicalNotch:true,fullScreenState:.unknown, manualEntryInFullScreen:true))
         XCTAssertFalse(HotZoneAvailabilityPolicy.isEnabled(panelVisible:false,hasPhysicalNotch:false,fullScreenState:.fullScreen, manualEntryInFullScreen:true))
+    }
+
+    func testBuiltInCameraSlotTracksScaleAndReleasesSystemGestures() throws {
+        for (width, height, band, gap) in [(1512, 993, 48, 59), (1736, 1133, 48, 59),
+                                           (1440, 940, 40, 49), (2084, 1360, 58, 71)] {
+            let screen = CGRect(x: -width, y: 170, width: width, height: height)
+            let top = CGFloat(band)
+            let clear = (screen.width - CGFloat(gap)) / 2
+            let left = CGRect(x: screen.minX, y: screen.maxY - top, width: clear, height: top)
+            let right = left.offsetBy(dx: screen.width - clear, dy: 0)
+            let metrics = ScreenMetrics(frame: screen, auxiliaryTopLeftArea: left, auxiliaryTopRightArea: right,
+                                        statusBarThickness: 24, visibleFrame: screen.insetBy(dx: 0, dy: top),
+                                        safeTop: top, hasSystemIsland: true)
+            let entry = try XCTUnwrap(PanelGeometry.hotZoneFrame(for: metrics))
+            XCTAssertNil(PanelGeometry.physicalNotchFrame(for: metrics))
+            XCTAssertFalse(entry.intersects(left) || entry.intersects(right))
+            XCTAssertEqual(entry.midX, screen.midX)
+            XCTAssertEqual(entry.midY, screen.maxY - top / 2)
+            XCTAssertEqual(entry.integral, entry)
+            if band == 48 {
+                XCTAssertEqual(entry.size, CGSize(width: 58, height: 38))
+                XCTAssertEqual(metrics.cameraIsland, CameraIsland.idleFrame(in: screen))
+            }
+            let layout = PanelLayout(metrics: metrics, placement: .automatic, scene: .collection, expanded: false)
+            let signal = try XCTUnwrap(ActivityGeometry(metrics: metrics, placement: .automatic))
+            XCTAssertEqual(signal.camera, entry)
+            XCTAssertEqual(signal.compactSilhouette.height, entry.height - 7)
+            XCTAssertEqual(signal.compact.width, entry.width + 64)
+            XCTAssertEqual(layout.originSize, entry.size)
+            XCTAssertTrue(layout.frame.contains(entry))
+            XCTAssertFalse(signal.systemIsland)
+            for option in [PanelPreferences(placement: .belowIsland), PanelPreferences(placement: .floating),
+                           PanelPreferences(edition: .classic)] {
+                XCTAssertNil(PanelGeometry.hotZoneFrame(for: metrics, preferences: option))
+            }
+            let reserved = try XCTUnwrap(ActivityGeometry(metrics: metrics, placement: .belowIsland))
+            XCTAssertTrue(reserved.systemIsland)
+            XCTAssertFalse(reserved.usesCamera)
+            XCTAssertLessThan(reserved.compact.maxY, entry.minY)
+            let below = PanelLayout(metrics: metrics, placement: .belowIsland, scene: .collection, expanded: false)
+            XCTAssertLessThan(below.frame.maxY, entry.minY)
+        }
+    }
+
+    func testMissingOrMismatchedIslandGeometryCannotBorrowMenuItems() {
+        let left = CGRect(x: 0, y: display.maxY - 48, width: 705, height: 48)
+        for (l, r, top) in [(nil as CGRect?, nil as CGRect?, 0.0), (left, nil, 48.0),
+                            (left, left.offsetBy(dx: 778, dy: 0), 48.0),
+                            (left, left.offsetBy(dx: 705, dy: 0), 48.0)] {
+            let metrics = ScreenMetrics(frame: display, auxiliaryTopLeftArea: l, auxiliaryTopRightArea: r,
+                                        statusBarThickness: 24, safeTop: top, hasSystemIsland: true)
+            XCTAssertNil(PanelGeometry.hotZoneFrame(for: metrics))
+        }
+        let external = ScreenMetrics(frame: display, auxiliaryTopLeftArea: nil, auxiliaryTopRightArea: nil,
+                                     statusBarThickness: 48, safeTop: 48,
+                                     hasSystemIsland: ScreenMetrics.systemIsland(model: "Mac17,10", builtIn: false))
+        XCTAssertNil(PanelGeometry.hotZoneFrame(for: external))
+    }
+
+    func testCameraIslandUsesOneCenterForHoverClickShortcutsAndNotices() throws {
+        let pill = CameraIsland.idleFrame(in: display)
+        let screen = ScreenMetrics(frame: display, auxiliaryTopLeftArea: nil, auxiliaryTopRightArea: nil,
+                                   statusBarThickness: 48, visibleFrame: metrics().visibleFrame,
+                                   safeTop: 48, hasSystemIsland: true)
+        let entry = try XCTUnwrap(PanelGeometry.hotZoneFrame(for: screen))
+        XCTAssertNil(PanelGeometry.physicalNotchFrame(for: screen))
+        XCTAssertTrue(entry.contains(pill))
+        let notice = try XCTUnwrap(ActivityGeometry(metrics: screen, placement: .automatic))
+        XCTAssertTrue(notice.usesCamera)
+        XCTAssertFalse(notice.attached)
+        XCTAssertFalse(notice.systemIsland)
+        XCTAssertEqual(notice.camera, entry)
+        XCTAssertEqual(notice.compact.midY, pill.midY)
+        XCTAssertEqual(notice.compactSilhouette.midY, pill.midY)
+        XCTAssertEqual(notice.compactSilhouette.height, 31)
+        XCTAssertEqual(notice.compactSilhouette.size, CGSize(width: 122, height: 31))
+        XCTAssertEqual(notice.wingWidth, 32)
+        XCTAssertEqual(notice.left.maxX, entry.minX)
+        XCTAssertEqual(notice.right.minX, entry.maxX)
+        XCTAssertEqual(notice.left.midY, pill.midY)
+        XCTAssertEqual(notice.right.midY, pill.midY)
+        XCTAssertEqual(notice.left.midX + notice.right.midX, 2 * pill.midX)
+        for open in [false, true] {
+            for x in stride(from: notice.compact.minX - 1, through: notice.compact.maxX + 1, by: 0.5) {
+                let point = CGPoint(x: x, y: pill.midY)
+                let expected: ActivityGeometry.Zone
+                if !notice.compact.contains(point) { expected = .outside }
+                else if entry.contains(point) { expected = .camera }
+                else { expected = x < entry.minX ? .left : .right }
+                XCTAssertEqual(notice.zone(at: point, open: open), expected)
+            }
+        }
+        for scene in [PanelLayout.Scene.toolStrip, .capture(lines: 1), .settings] {
+            let layout = PanelLayout(metrics: screen, placement: .automatic, scene: scene, expanded: false)
+            XCTAssertTrue(layout.frame.contains(entry))
+            XCTAssertEqual(layout.frame.maxY, notice.compact.maxY)
+            XCTAssertEqual(layout.originSize, entry.size)
+        }
+        let middle = CGPoint(x: pill.midX, y: pill.midY)
+        for x in [pill.minX + 1, pill.midX, pill.maxX - 1] {
+            let point = CGPoint(x: x, y: pill.midY)
+            var tap = PanelEntryPull(origin: entry, visible: display, start: point, primary: .inspiration, menu: false)
+            XCTAssertEqual(tap.release(at: point), .inspiration)
+            XCTAssertEqual(notice.zone(at: point, open: true), .camera)
+        }
+        for i in 0..<3 {
+            var pull = PanelEntryPull(origin: entry, visible: display, start: middle, primary: .inspiration, menu: false)
+            let cell = pull.cell(i)
+            let target = CGPoint(x: cell.midX, y: cell.midY)
+            pull.track(target)
+            XCTAssertEqual(pull.selection, i)
+            XCTAssertEqual(pull.release(at: target), [.fileShelf, .clipboard, .prompts][i])
+        }
+        let reserved = try XCTUnwrap(ActivityGeometry(metrics: screen, placement: .belowIsland))
+        XCTAssertTrue(reserved.systemIsland)
+        XCTAssertFalse(reserved.usesCamera)
+        XCTAssertLessThan(reserved.compact.maxY, pill.minY)
+    }
+
+    func testIslandInkNeverBorrowsTheClickPaddingDuringHover() {
+        let screen = CGRect(x: -1736, y: -127, width: 1736, height: 1133)
+        let idle = CameraIsland.idleFrame(in: screen)
+        XCTAssertEqual(idle.size, CGSize(width: 58, height: 31))
+        XCTAssertEqual(screen.maxY - idle.maxY, 8.5)
+        let receiver = idle.insetBy(dx: 0, dy: -CameraIsland.hitPadding)
+        XCTAssertEqual(receiver.integral, receiver)
+        XCTAssertEqual(receiver.height, 38)
+        XCTAssertEqual(CameraIsland.silhouette(in: receiver), idle)
+        for fps in [60, 120] {
+            var spring: PanelSpring?
+            for (time, open) in [(0.0, true), (0.064, false), (0.100, true), (0.54, false)] {
+                let prior = spring?.sample(at: time)
+                let next = PanelSpring.islandHover(open: open, from: 0, interrupting: spring, at: time)
+                let first = next.sample(at: time)
+                XCTAssertEqual(first.value, prior?.value ?? 0, accuracy: 0.00001)
+                XCTAssertEqual(first.velocity, prior?.velocity ?? 0, accuracy: 0.00001)
+                for tick in 0...fps {
+                    let amount = next.sample(at: time + Double(tick) / Double(fps)).value
+                    XCTAssertGreaterThan(amount, -0.001)
+                    XCTAssertLessThan(amount, 1.02)
+                    let area = receiver.insetBy(dx: -CameraIsland.wingWidth * max(0, amount), dy: 0)
+                    let ink = CameraIsland.silhouette(in: area)
+                    XCTAssertEqual(ink.minY, idle.minY)
+                    XCTAssertEqual(ink.maxY, idle.maxY)
+                    XCTAssertEqual(ink.midX, idle.midX, accuracy: 0.00001)
+                }
+                spring = next
+            }
+        }
+        let row = CGRect(x: idle.midX - 175, y: receiver.maxY - 98, width: 350, height: 98)
+        XCTAssertEqual(CameraIsland.silhouette(in: row), row)
+    }
+
+    func testFloatingNotificationMakesRoomForParkedStripBeforeClick() throws {
+        let screen = metrics()
+        let idle = try XCTUnwrap(ActivityGeometry(metrics: screen, placement: .floating))
+        for top in [screen.visibleFrame.maxY - 20, idle.expanded.minY + 5, display.midY, display.minY + 104] {
+            let strip = CGRect(x: display.midX - 126, y: top - 44, width: 252, height: 44)
+            let notice = try XCTUnwrap(ActivityGeometry(metrics: screen, placement: .floating, avoiding: strip))
+            XCTAssertTrue(notice.floating)
+            XCTAssertFalse(notice.usesCamera)
+            XCTAssertFalse(notice.expanded.intersects(strip))
+            XCTAssertTrue(screen.visibleFrame.contains(notice.expanded))
+            if !idle.expanded.insetBy(dx: -8, dy: -8).intersects(strip) {
+                XCTAssertEqual(notice.compact, idle.compact)
+            }
+            let icon = CGPoint(x: notice.right.midX, y: notice.right.midY)
+            XCTAssertEqual(notice.zone(at: icon, open: false), .right)
+            XCTAssertEqual(notice.zone(at: icon, open: true), .right)
+        }
     }
 
     func testCameraPullOnlyRoutesOnceOnRelease() throws {

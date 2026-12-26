@@ -150,6 +150,7 @@
 		5F50BF71A592062C7D0DD629 /* AssistantPlanningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50EBFFA59609BE9774F8CC92 /* AssistantPlanningTests.swift */; };
 		6235A6567762D86F365824BC /* message-circle.svg in Resources */ = {isa = PBXBuildFile; fileRef = F1CAA019F192C040F90F8299 /* message-circle.svg */; };
 		62650A72B3001BA41DB5E42A /* AssistantRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97EEBEDAF16A2A046B7A4FD1 /* AssistantRootView.swift */; };
+		6395FC045955F49369D3361A /* StudioToolSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7CBAD1330E1584E8F155B2F /* StudioToolSwitcher.swift */; };
 		64D49CDEC063DE097BB9BD58 /* ExternalInspirationWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67CF194A65D547ED5F6BC3E6 /* ExternalInspirationWriter.swift */; };
 		64F1E3B4508E2B9582646C7E /* AssistantDropCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62B66B57B9DD550E6D8FF69C /* AssistantDropCoordinator.swift */; };
 		658379136DE23942FDDB5AEC /* ClipboardSourceSelector.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA3FBEF4544C5F26160D39E6 /* ClipboardSourceSelector.swift */; };
@@ -661,6 +662,7 @@
 		C50144A61A6F19EC60E865EF /* PromptLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptLibraryView.swift; sourceTree = "<group>"; };
 		C686B1C86EBE8F887BCD6A82 /* TaskWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskWatchdog.swift; sourceTree = "<group>"; };
 		C77C86B87FB927D77B799692 /* history.svg */ = {isa = PBXFileReference; path = history.svg; sourceTree = "<group>"; };
+		C7CBAD1330E1584E8F155B2F /* StudioToolSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioToolSwitcher.swift; sourceTree = "<group>"; };
 		C8CF7836374C2D6675B72315 /* AssistantAgentSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantAgentSettings.swift; sourceTree = "<group>"; };
 		C929B088C880D20382533B8A /* SettingsSystemServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSystemServices.swift; sourceTree = "<group>"; };
 		CA23025B71D077B21EC02A46 /* DatabaseMigrator+ReminderOrigins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DatabaseMigrator+ReminderOrigins.swift"; sourceTree = "<group>"; };
@@ -1248,6 +1250,7 @@
 				18A81E68592F1035F410DBF9 /* StudioDrop.swift */,
 				DEDD52E235300D304022476B /* StudioLandingSurface.swift */,
 				04DAA692CDB5FC27C52D6DB5 /* StudioNavigation.swift */,
+				C7CBAD1330E1584E8F155B2F /* StudioToolSwitcher.swift */,
 				27738FB52460B3FDB92BBD2B /* StudioWake.swift */,
 				F58DAD70E2BC73087A54F8C9 /* StudioWelcome.swift */,
 				322D678925E2E10205411235 /* SystemPromptEditor.swift */,
@@ -1764,6 +1767,7 @@
 				C2B4D5571C03C0297CC45977 /* StudioMirror.swift in Sources */,
 				D7286FADAEB654262431EF02 /* StudioMirrorModel.swift in Sources */,
 				009A2BF25E581EEDD65383CC /* StudioNavigation.swift in Sources */,
+				6395FC045955F49369D3361A /* StudioToolSwitcher.swift in Sources */,
 				35E3623543D7BEF922A19068 /* StudioUpdater.swift in Sources */,
 				5850EB5908E23DDD3A6FBBB7 /* StudioWake.swift in Sources */,
 				BB174A4A6672709DC551E187 /* StudioWelcome.swift in Sources */,
@@ -2101,7 +2105,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1301;
+				CURRENT_PROJECT_VERSION = 1302;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				EXECUTABLE_NAME = JotBloom;
@@ -2110,7 +2114,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.3.1;
+				MARKETING_VERSION = 1.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jotbloom.mengsheng.studio2.debug;
 				PRODUCT_MODULE_NAME = JotBloom;
 				PRODUCT_NAME = "萌生｜JotBloom";
@@ -2148,7 +2152,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1301;
+				CURRENT_PROJECT_VERSION = 1302;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = NO;
 				EXECUTABLE_NAME = JotBloom;
@@ -2157,7 +2161,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.3.1;
+				MARKETING_VERSION = 1.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jotbloom.mengsheng;
 				PRODUCT_MODULE_NAME = JotBloom;
 				PRODUCT_NAME = "萌生｜JotBloom";

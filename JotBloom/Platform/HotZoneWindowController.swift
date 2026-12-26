@@ -13,7 +13,6 @@ final class HotZoneWindowController {
     private var localEdgeMonitor: Any?
     private var panelVisible = false
     private var started = false
-    var reservesSystemIsland: () -> Bool = { false }
     var fileShelf: FileShelfDragController?
     var assistantDrop: AssistantDropCoordinator?
     weak var studioDrop: StudioDrop?
@@ -111,23 +110,28 @@ final class HotZoneWindowController {
         // delivery. App activations can arrive as late as 200 ms after down.
         guard !windows.contains(where: { ($0.contentView as? NotchDropView)?.trackingEntry == true }) else { return }
         let fullScreenState = fullScreenDetector.currentState()
-        let available = !reservesSystemIsland() && HotZoneAvailabilityPolicy.isEnabled(
+        let preferences = studioDrop?.entryPreferences() ?? PanelPreferences()
+        let available = HotZoneAvailabilityPolicy.isEnabled(
             panelVisible: panelVisible, hasPhysicalNotch: true, fullScreenState: fullScreenState,
             manualEntryInFullScreen: studioDrop?.modern() == true && studioDrop?.attached() == true)
-        let frames = available ? NSScreen.screens.compactMap { screen -> CGRect? in
-            guard let frame = PanelGeometry.hotZoneFrame(for: ScreenLocator.metrics(for: screen)),
+        let targets = available ? NSScreen.screens.compactMap { screen -> Target? in
+            let metrics = ScreenLocator.metrics(for: screen)
+            guard let frame = PanelGeometry.hotZoneFrame(for: metrics, preferences: preferences),
                   studioDrop?.coversCamera(frame) != true else { return nil }
-            return frame
+            return Target(frame: frame, island: metrics.islandEntry != nil)
         } : []
         // The open panel is its own drop destination. A second invisible
         // window above it would steal the centre of its header and its pull.
         // Compare requested rectangles, never a frame adjusted by the window
         // server during an app or display switch.
-        if frames != windows.map(\.requestedFrame) {
+        if targets != windows.map(\.target) {
             closeWindows()
-            windows = frames.map { frame in
-                let window = HotZonePanel(frame: frame, fileShelf: fileShelf, assistantDrop: assistantDrop)
-                (window.contentView as? NotchDropView)?.studioDrop = studioDrop
+            windows = targets.map { target in
+                let window = HotZonePanel(target: target, fileShelf: fileShelf, assistantDrop: assistantDrop)
+                if let receiver = window.contentView as? NotchDropView {
+                    receiver.studioDrop = studioDrop
+                    receiver.wrapsIsland = target.island
+                }
                 window.onActivate = onActivate
                 window.orderFrontRegardless()
                 return window
@@ -187,18 +191,23 @@ final class HotZoneWindowController {
     }
 }
 
+private struct Target: Equatable {
+    let frame: CGRect
+    let island: Bool
+}
+
 private final class HotZonePanel: NSPanel {
-    let requestedFrame: CGRect
+    let target: Target
     var onActivate: (() -> Void)? {
         didSet { clickView.onActivate = onActivate }
     }
 
     private let clickView = HotZoneClickView(frame: .zero)
 
-    init(frame: CGRect, fileShelf: FileShelfDragController?, assistantDrop: AssistantDropCoordinator?) {
-        requestedFrame = frame
+    init(target: Target, fileShelf: FileShelfDragController?, assistantDrop: AssistantDropCoordinator?) {
+        self.target = target
         super.init(
-            contentRect: frame,
+            contentRect: target.frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false

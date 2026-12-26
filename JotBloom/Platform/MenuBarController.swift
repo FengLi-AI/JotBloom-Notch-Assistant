@@ -7,7 +7,10 @@ final class MenuBarController: NSObject {
     private var studio = false
     private var productTitle: String {
         guard BloomInstall.isPreview else { return "萌生" }
-        if BloomInstall.workspace == .lab { return "萌生 联动体验版" }
+        if BloomInstall.workspace == .lab {
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+            return "萌生 \(version) 体验版"
+        }
         return BloomInstall.workspace == .polish ? "萌生 2.0 精修版" : "萌生 2.0 体验版"
     }
 
@@ -61,6 +64,13 @@ final class MenuBarController: NSObject {
         super.init()
 
         guard let button = statusItem.button else { return }
+#if JOTBLOOM_LAB
+        // Keep the lab distinguishable when the installed app runs alongside it.
+        statusItem.length = NSStatusItem.variableLength
+        button.imagePosition = .imageLeading
+        button.title = "体验"
+        button.font = .systemFont(ofSize: 11.5, weight: .medium)
+#endif
         let image = NSImage(systemSymbolName: "lightbulb", accessibilityDescription: "萌生")
         image?.isTemplate = true
         button.image = image

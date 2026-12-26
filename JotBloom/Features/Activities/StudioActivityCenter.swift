@@ -38,6 +38,10 @@ final class StudioActivityCenter: ObservableObject {
     private(set) var enabled = false
     private var stopped = false
     private var placement: PanelPlacement = .automatic
+    private var strip: CGRect?
+    private var currentGeometry: ActivityGeometry? {
+        ActivityGeometry.current(placement: placement, avoiding: strip)
+    }
     private var requested: NotchFeed.Mode = .hidden
     @Published private(set) var reduced = false
     private var retracting = false
@@ -47,25 +51,26 @@ final class StudioActivityCenter: ObservableObject {
     var mode: NotchFeed.Mode { feed.mode }
     private var userAtSignal = false
 
-    func configure(conditions: IslandPresentationConditions, reserved: Bool, parked: Bool, quiet: Bool,
+    func configure(conditions: IslandPresentationConditions, reserved: Bool, parked: CGRect?, quiet: Bool,
                    preferences: PanelPreferences, reduced: Bool) {
         guard !stopped else { return }
         let modern = preferences.edition == .modern
         if enabled != modern { enabled = modern; editionChanged(modern) }
         if self.reduced != reduced { self.reduced = reduced }
         placement = preferences.placement
+        strip = parked
+        let geometry = currentGeometry
         let time = now
         if !enabled || quiet || conditions.sleeping || conditions.screenSleeping || conditions.sessionInactive
             || conditions.fullScreenState != .windowed {
             requested = .suppressed
         } else if reserved { requested = .dragging }
-        else if parked { requested = .parked }
+        else if parked != nil { requested = geometry?.floating == true ? .hidden : .parked }
         else if conditions.panelVisible { requested = .editing }
         else { requested = .hidden }
         if !conditions.panelVisible || !enabled { closeInbox() }
         feed.setMode(retracting ? .editing : requested, at: time)
         feed.setFrontmost(NSWorkspace.shared.frontmostApplication?.bundleIdentifier, at: time)
-        let geometry = ActivityGeometry.current(placement: placement)
         feed.setMediaVisible(geometry?.systemIsland != true)
         sync(geometry: geometry)
     }
@@ -74,7 +79,7 @@ final class StudioActivityCenter: ObservableObject {
         retracting = value
         if value || reopening { requested = .editing }
         feed.setMode(value ? .editing : requested, at: now)
-        if !value, !reopening, let geometry = ActivityGeometry.current(placement: placement), geometry.attached {
+        if !value, !reopening, let geometry = currentGeometry, geometry.usesCamera {
             landingUnderPointer = geometry.zone(at: NSEvent.mouseLocation, open: false) == .camera
         }
         sync()
@@ -198,7 +203,7 @@ final class StudioActivityCenter: ObservableObject {
                 if inbox.isEmpty { closeInbox() }
             } else {
                 problem = "暂时无法打开或处理，可稍后重试。"
-                if signal?.item?.id == item.id { surface?.revealProblem() }
+                if signal?.item?.id == item.id { surface?.expand() }
             }
         }
     }
@@ -226,8 +231,8 @@ final class StudioActivityCenter: ObservableObject {
             signal = next
             if let item = next?.item, item != old?.item { onDisplayed(item) }
         }
-        let geometry = geometry ?? ActivityGeometry.current(placement: placement)
-        let occupied = next != nil && geometry?.attached == true
+        let geometry = geometry ?? currentGeometry
+        let occupied = next != nil && geometry?.usesCamera == true
         if cameraOccupied != occupied {
             cameraOccupied = occupied
             onCameraChange(occupied)

@@ -4,12 +4,12 @@ import JotBloomCore
 
 extension ActivityGeometry {
     @MainActor
-    static func current(placement: PanelPlacement) -> Self? {
+    static func current(placement: PanelPlacement, avoiding strip: CGRect? = nil) -> Self? {
         let screens = NSScreen.screens.map(ScreenLocator.metrics(for:))
         guard let screen = screens.first(where: {
             PanelGeometry.physicalNotchFrame(for: $0) != nil || $0.hasSystemIsland
         }) ?? screens.first else { return nil }
-        return Self(metrics: screen, placement: placement)
+        return Self(metrics: screen, placement: placement, avoiding: strip)
     }
 }
 
@@ -27,7 +27,6 @@ final class ActivitySurface: ObservableObject {
     @Published private(set) var light = false
     private var monitors: [Any] = []
     private var departure: Task<Void, Never>?
-    private var hoverIntent: Task<Void, Never>?
     private var collapse: Task<Void, Never>?
     private var lastPress: NotchFeed.Signal?
 
@@ -44,19 +43,20 @@ final class ActivitySurface: ObservableObject {
     func show(_ value: NotchFeed.Signal, geometry next: ActivityGeometry, reduced: Bool, light: Bool, landing: Bool = false) {
         let start = !panel.isVisible
         let resuming = departure != nil
+        let moved = geometry != next
         let replaced = signal?.item != value.item || signal?.playing != value.playing
         if self.reduced != reduced { self.reduced = reduced }
         if self.light != light || start {
             self.light = light
             panel.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         }
-        if geometry != next || start {
+        if moved || start {
             geometry = next
             panel.setFrame(next.canvas, display: false)
         }
         departure?.cancel()
         departure = nil
-        if replaced {
+        if replaced || moved {
             cancelIntent()
             expanded = false
         }
@@ -75,7 +75,7 @@ final class ActivitySurface: ObservableObject {
         // A replacement can move the card away from a stationary pointer.
         // Reconcile hit-testing and the suspended lifetime together, including
         // a replay of the same cue while its predecessor is folding away.
-        if replaced || start || resuming { track(NSEvent.mouseLocation, refresh: true) }
+        if replaced || moved || start || resuming { track(NSEvent.mouseLocation, refresh: true) }
     }
 
     func hide(immediate: Bool) {
@@ -142,43 +142,29 @@ final class ActivitySurface: ObservableObject {
         guard refresh || zone != target else { return }
         if zone != target { zone = target }
         cancelIntent()
-        if target == .right && !expanded && signal?.item != nil {
-            hoverIntent = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: 320_000_000) } catch { return }
-                guard let self, zone == .right else { return }
-                expanded = true
-            }
-        } else if expanded && target == .outside {
-            collapse = Task { [weak self] in
-                do { try await Task.sleep(nanoseconds: 330_000_000) } catch { return }
-                self?.contract()
-            }
-        }
-        center?.hover(target != .outside)
-    }
-
-    private func cancelIntent() {
-        hoverIntent?.cancel()
-        hoverIntent = nil
-        collapse?.cancel()
-        collapse = nil
-    }
-
-    func revealProblem() {
-        cancelIntent()
-        expanded = true
-        if zone == .outside {
+        if expanded && target == .outside {
             collapse = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
                 self?.contract()
             }
         }
+        center?.hover(target != .outside || expanded)
+    }
+
+    private func cancelIntent() {
+        collapse?.cancel()
+        collapse = nil
+    }
+
+    func expand() {
+        if !expanded { expanded = true }
+        track(NSEvent.mouseLocation, refresh: true)
     }
 
     func contract() {
         cancelIntent()
         expanded = false
-        track(NSEvent.mouseLocation)
+        track(NSEvent.mouseLocation, refresh: true)
     }
 
     func tap(right: Bool) {
@@ -187,9 +173,8 @@ final class ActivitySurface: ObservableObject {
         if let lastPress, lastPress.item != signal.item || lastPress.playing != signal.playing || lastPress.count != signal.count { return }
         if !right { center.shelve(); return }
         if let player = signal.playing { center.openPlayer(player); return }
-        guard let notice = signal.item else { return }
-        if signal.count > 1 { center.openInbox() }
-        else if notice.kind == .reminder || notice.secondary != nil { expanded = true }
-        else { center.perform(notice) }
+        // A notification's icon only reveals its details. Even repeated taps
+        // must never open another app or mark an item handled.
+        if signal.item != nil { expand() }
     }
 }

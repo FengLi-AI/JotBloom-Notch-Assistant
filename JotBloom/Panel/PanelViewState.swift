@@ -272,6 +272,9 @@ final class PanelViewState: ObservableObject {
         if modern { workspaceExpanded = value }
     }
     private(set) var cameraFrame: CGRect?
+    var usesCamera: Bool {
+        anchor == .notch || (anchor == .island && preferences.placement == .automatic && cameraFrame != nil)
+    }
     @Published private(set) var hasPhysicalNotch = false
     @Published private(set) var notchHeight: CGFloat = NSStatusBar.system.thickness
     @Published private(set) var notchWidth: CGFloat = PanelGeometry.fallbackNotchWidth
@@ -283,8 +286,8 @@ final class PanelViewState: ObservableObject {
     @Published private(set) var inspirationDetailOrigin: InspirationDetailOrigin?
 
     func update(metrics: ScreenMetrics) {
-        cameraFrame = PanelGeometry.hotZoneFrame(for: metrics)
-        hasPhysicalNotch = cameraFrame != nil
+        cameraFrame = PanelGeometry.hotZoneFrame(for: metrics, preferences: preferences)
+        hasPhysicalNotch = PanelGeometry.physicalNotchFrame(for: metrics) != nil
         notchHeight = PanelGeometry.notchHeight(for: metrics)
         notchWidth = PanelGeometry.notchWidth(for: metrics)
         inputHeight = PanelGeometry.inspirationInputHeight(for: metrics)

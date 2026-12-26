@@ -34,6 +34,16 @@ public struct PanelSpring {
         let derivative = frequency * (-a * sin(frequency * t) + b * cos(frequency * t))
         return (end + envelope * wave, envelope * (derivative - decay * wave))
     }
+
+    /// A reversal continues the moving edge, even between display callbacks.
+    /// A slight overshoot on entry, a nearly critical landing on the camera.
+    public static func islandHover(open: Bool, from resting: CGFloat, interrupting prior: Self?,
+                                   at time: TimeInterval) -> Self {
+        let here = prior?.sample(at: time)
+        return Self(start: here?.value ?? resting, end: open ? 1 : 0,
+                    velocity: here?.velocity ?? 0, response: open ? 0.266 : 0.213,
+                    damping: open ? 0.82 : 0.98, began: time)
+    }
 }
 
 private struct CaptureTrack {

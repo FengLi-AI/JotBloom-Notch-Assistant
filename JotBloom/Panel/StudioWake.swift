@@ -2,6 +2,9 @@ import AppKit
 import JotBloomCore
 import QuartzCore
 
+// Keep the island's upper shadow inside its transparent, click-through canvas.
+private let wakeTopPadding: CGFloat = 18
+
 /// A small non-activating preview belongs to the *camera*, never to a
 /// desktop. It does not eat clicks on neighbouring status items. The live
 /// panel inherits this exact size when the user clicks or pulls it open.
@@ -24,6 +27,8 @@ final class StudioWake {
     private var choices: PanelEntryPull?
     private var timer: PanelFrameClock?
     private var notch: CGRect = .zero
+    private var island = false
+    private var islandSpring: PanelSpring?
     private var amount: CGFloat = 0
     private var pull: CGFloat = 0
     private var active = false
@@ -49,22 +54,25 @@ final class StudioWake {
 
     private var geometry: Geometry {
         let spread = max(amount, pull)
-        let rest = notch.width + 96 * spread
+        let wing = island ? CameraIsland.wingWidth : 48
+        let rest = notch.width + 2 * wing * spread
         let full = choices?.frame.width ?? max(350, notch.width + 194)
-        return Geometry(size: CGSize(width: rest + (full - rest) * pull,
-                                    height: notch.height + 5 * spread + 55 * pull),
-                        radius: 9 + 4 * spread + 4 * pull, shoulder: 8 + 2 * spread + 3 * pull)
+        let height = island ? notch.height + 60 * pull : notch.height + 5 * spread + 55 * pull
+        return Geometry(size: CGSize(width: rest + (full - rest) * pull, height: height),
+                        radius: island ? 10 + 6 * pull : 9 + 4 * spread + 4 * pull,
+                        shoulder: island ? 0 : 8 + 2 * spread + 3 * pull)
     }
 
-    func start(at rect: CGRect, reduced: Bool, extended: Bool = false) {
+    func start(at rect: CGRect, reduced: Bool, island: Bool, extended: Bool = false) {
         guard rect.width > 0, rect.height > 0, rect.height < 70 else { return }
-        guard !active || notch != rect else { return }
-        if rect != notch { hide(immediately: true) }
+        guard !active || notch != rect || self.island != island else { return }
+        if rect != notch || self.island != island { hide(immediately: true) }
         notch = rect
+        self.island = island
         reduce = reduced
         let width = max(402, rect.width + 260)
         let canvas = CGRect(x: rect.midX - width / 2, y: rect.maxY - 154,
-                            width: width, height: 154)
+                            width: width, height: 154 + wakeTopPadding)
         let w = window ?? WakePanel(canvas)
         window = w
         w.setFrame(canvas, display: false)
@@ -81,7 +89,7 @@ final class StudioWake {
             folding.aim(target)
             return
         }
-        if extended { amount = 1 }
+        if extended { amount = 1; islandSpring = nil }
         if !w.isVisible { render(); w.orderFrontRegardless() }
         animate(to: 1)
     }
@@ -139,13 +147,15 @@ final class StudioWake {
         window?.orderOut(nil)
         menuWindow?.orderOut(nil)
         choices = nil
+        islandSpring = nil
         amount = 0
         pull = 0
     }
 
     private func animate(to goal: CGFloat) {
         timer?.invalidate()
-        if reduce { amount = goal; render(); return }
+        if reduce { islandSpring = nil; amount = goal; render(); return }
+        if island { animateIsland(open: goal == 1); return }
         let begin = CACurrentMediaTime(), from = amount, origin = pull
         let duration = goal > 0 ? 0.33 : 0.19
         let timer = PanelFrameClock(screen: window?.screen, classicRate: 120) { [weak self] timer in
@@ -166,9 +176,33 @@ final class StudioWake {
         self.timer = timer
     }
 
+    private func animateIsland(open: Bool) {
+        let now = CACurrentMediaTime()
+        let spring = PanelSpring.islandHover(open: open, from: amount, interrupting: islandSpring, at: now)
+        islandSpring = spring
+        let row = !open && pull > 0
+            ? PanelSpring(start: pull, end: 0, velocity: 0, response: 0.19, damping: 1, began: now) : nil
+        timer = PanelFrameClock(screen: window?.screen, classicRate: 120) { [weak self] clock in
+            guard let self else { clock.invalidate(); return }
+            let time = CACurrentMediaTime()
+            let sample = spring.sample(at: time)
+            amount = max(0, sample.value)
+            if let row { pull = row.sample(at: time).value }
+            let settled = abs(sample.value - spring.end) < 0.0004 && abs(sample.velocity) < 0.008
+            if settled && (open || pull < 0.0002) {
+                clock.invalidate()
+                timer = nil
+                islandSpring = nil
+                amount = spring.end
+                if !open { reset(); return }
+            }
+            render()
+        }
+    }
+
     private func render() {
         guard let view = window?.contentView as? WakeSurface else { return }
-        view.show(geometry, cameraSize: notch.size, choices: choices, progress: pull,
+        view.show(geometry, cameraSize: notch.size, island: island, choices: choices, progress: pull,
                   reduced: reduce, light: tone == .light)
     }
 }
@@ -339,13 +373,14 @@ private final class WakeSurface: NSView {
         CATransaction.commit()
     }
 
-    func show(_ preview: StudioWake.Geometry, cameraSize: CGSize, choices: PanelEntryPull?,
+    func show(_ preview: StudioWake.Geometry, cameraSize: CGSize, island: Bool, choices: PanelEntryPull?,
               progress: CGFloat, reduced: Bool, light: Bool) {
         if !wantsLayer { wantsLayer = true }
         guard let layer else { return }
-        let rect = CGRect(x: bounds.midX - preview.size.width / 2, y: bounds.maxY - preview.size.height,
+        let rect = CGRect(x: bounds.midX - preview.size.width / 2, y: bounds.maxY - wakeTopPadding - preview.size.height,
                           width: preview.size.width, height: preview.size.height)
-        let path = PanelContour.path(in: rect, attached: true, radius: preview.radius * 2.04,
+        let ink = island ? CameraIsland.silhouette(in: rect, receiverHeight: cameraSize.height) : rect
+        let path = PanelContour.path(in: ink, attached: !island, radius: preview.radius * (island ? 2.23 : 2.04),
                                      shoulder: preview.shoulder * 0.83)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -360,6 +395,10 @@ private final class WakeSurface: NSView {
         shell.frame = bounds
         shell.path = path
         shell.shadowPath = path
+        // At rest only the physical marker is visible. Bring in the shadow
+        // and hairline with the wings, without flashing a second outline.
+        let exposure = min(1, max(0, (rect.width - cameraSize.width) / 16))
+        shell.opacity = island ? Float(exposure * exposure * (3 - 2 * exposure)) : 1
         let scale = window?.backingScaleFactor ?? 2
         if wings?.mark.contentsScale != scale {
             wings?.detach()
@@ -367,9 +406,10 @@ private final class WakeSurface: NSView {
         }
         // Pull open a second row below the camera. The two wings stay
         // clear of both the sensor and the cursor throughout the gesture.
-        let cap = CGRect(x: rect.minX, y: rect.minY + 55 * progress,
-                         width: rect.width, height: rect.height - 55 * progress)
-        wings?.preview(on: shell, rect: cap, cameraSize: cameraSize, light: light)
+        let reveal = (island ? 60 : 55) * progress
+        let cap = CGRect(x: rect.minX, y: rect.minY + reveal,
+                         width: rect.width, height: rect.height - reveal)
+        wings?.preview(on: shell, rect: cap, cameraSize: cameraSize, light: light, island: island)
         ribbon.display(on: shell, frame: rect, choices: choices, progress: progress,
                        reduced: reduced, light: light, scale: scale)
         CATransaction.commit()
@@ -377,7 +417,7 @@ private final class WakeSurface: NSView {
 
     func takeWings() -> PanelCameraHandoff? {
         let result = wings
-        result?.adopt(ribbon.take(), top: bounds.maxY)
+        result?.adopt(ribbon.take(), top: bounds.maxY - wakeTopPadding)
         // Relinquish both wings. A subsequent hover owns a new pair, even
         // if it begins during the previous opening animation.
         wings = nil

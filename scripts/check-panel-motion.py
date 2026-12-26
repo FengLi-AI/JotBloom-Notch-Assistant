@@ -108,6 +108,42 @@ probe = r'''
             }
             check("studio_\(style)_native_text_anchor_mask_reversal", correct && !motion.isAnimating)
         }
+        // The app-owned island's 38 pt mouse target surrounds 31 pt of
+        // visible ink. Taking over from hover must never paint the padding.
+        motion.style = .island
+        motion.wrapsIsland = true
+        motion.collapsedSize = CGSize(width: 58, height: 38)
+        motion.layout(on: mask, size: size)
+        var islandAligned = true, islandGlyphsAligned = true
+        let islandHost = CALayer(), islandWings = PanelCameraHandoff(mark: CALayer())
+        var previousOpacity: Float = 0
+        let compactWidth = motion.collapsedSize.width + 2 * CameraIsland.wingWidth
+        for width in stride(from: motion.collapsedSize.width, through: compactWidth, by: 0.5) {
+            let seed = CGSize(width: width, height: 38)
+            motion.prepare(from: .init(size: seed, radius: 10, contentOpacity: 0, shoulder: 0, unfold: 0))
+            let expected = CGRect(x: size.width / 2 - width / 2, y: size.height - 34.5, width: width, height: 31)
+            islandAligned = islandAligned && motion.debugSurfaceAndMaskAgree && mask.path?.boundingBoxOfPath == expected
+            let wing = (width - motion.collapsedSize.width) / 2
+            islandWings.preview(on: islandHost, rect: expected.insetBy(dx: 0, dy: -3.5),
+                                cameraSize: motion.collapsedSize, island: true)
+            let mark = islandWings.mark, arrow = islandWings.arrow
+            islandGlyphsAligned = islandGlyphsAligned &&
+                mark.position == CGPoint(x: expected.minX + wing / 2, y: expected.midY) &&
+                arrow.position == CGPoint(x: expected.maxX - wing / 2, y: expected.midY) &&
+                mark.opacity == arrow.opacity && mark.opacity >= previousOpacity &&
+                (wing > 0 || mark.opacity == 0)
+            previousOpacity = mark.opacity
+        }
+        check("island_hover_never_paints_hit_padding", islandAligned)
+        check("island_glyphs_centered_and_fully_revealed", islandGlyphsAligned && previousOpacity == 1)
+        let landing = PanelSurfaceMotion.Snapshot(size: CGSize(width: compactWidth, height: 38), radius: 10,
+                                                 contentOpacity: 0, shoulder: 0, unfold: 0, handoff: islandWings)
+        motion.prepare(from: .init(size: size))
+        motion.animate(opening: false, to: size, landing: landing)
+        motion.prepare(from: landing)
+        check("island_fold_keeps_both_glyphs_bright", islandWings.mark.opacity == 1 && islandWings.arrow.opacity == 1)
+        motion.finish()
+        motion.wrapsIsland = false
         // A light hover must keep the same shell and icon contrast when the
         // panel takes over, including on a quick reversal.
         motion.style = .attached

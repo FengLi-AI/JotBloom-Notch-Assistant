@@ -218,7 +218,7 @@ struct PanelRootView: View {
             let sharedMark = exchanging && panelState.selectedTab == .inspiration && !panelState.isSettingsOpen &&
                 panelState.insertion == nil && !panelState.fileShelfPreview &&
                 !(inspirationViewModel.feedback?.savedID != nil && inspirationViewModel.text.isEmpty)
-            let sharedGrip = exchanging && panelState.anchor != .notch
+            let sharedGrip = exchanging && !panelState.usesCamera
             studioBody(content: CGSize(width: size.width, height: max(1, size.height - cap)))
                 .frame(width: size.width, height: max(1, size.height - cap))
                 .modifier(StudioArrival(scene: scene, enabled: panelState.isPresented &&
@@ -292,7 +292,7 @@ struct PanelRootView: View {
                     .frame(width: proxy.size.width, height: proxy.size.height)
             }
             StudioDropHeader(drop: panelState.drop,
-                             camera: panelState.anchor == .notch ? panelState.notchWidth : 0,
+                             camera: panelState.usesCamera ? panelState.notchWidth : 0,
                              reduced: panelState.reducesMotion)
                 .frame(width: proxy.size.width, height: parked ? strip.height : cap)
         }.clipped()

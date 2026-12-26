@@ -7,9 +7,9 @@ public extension ScreenMetrics {
             auxiliaryTopLeftArea?.height ?? 0, auxiliaryTopRightArea?.height ?? 0))
     }
 
-    /// Xcode 26 doesn't expose the newer touch screen API. Limit this check to
-    /// the built-in panel of the PROLED XDR Macs listed in Apple Support 108052.
-    /// Geometry and a manual placement override cover other display configurations.
+    /// Keep this scoped to built-in PROLED XDR displays. A touchscreen or a
+    /// nonzero safe area by itself does not identify a camera island.
+    /// https://support.apple.com/en-us/108052
     static func systemIsland(model: String, builtIn: Bool) -> Bool {
         builtIn && ["Mac17,10", "Mac17,11", "Mac17,12", "Mac17,13"].contains(model)
     }
@@ -254,6 +254,7 @@ public struct PanelLayout: Equatable {
         let resolved = PanelAnchor.resolve(metrics, placement: placement)
         anchor = resolved
         let camera = PanelGeometry.physicalNotchFrame(for: metrics)
+        let island = placement == .automatic ? metrics.islandEntry : nil
         let top: CGFloat
         let visible = metrics.visibleFrame.intersection(metrics.frame)
         let work = visible.isNull || visible.isEmpty ? metrics.frame : visible
@@ -267,10 +268,10 @@ public struct PanelLayout: Equatable {
             originSize = camera?.size ?? CGSize(width: 170, height: 32)
             area = metrics.frame
         case .island:
-            top = metrics.unobstructedTop - 9
-            capHeight = 55
-            originSize = CGSize(width: 110, height: 12)
-            area = work
+            top = island?.maxY ?? metrics.unobstructedTop - 9
+            capHeight = island.map { max(50, $0.height + 12) } ?? 55
+            originSize = island?.size ?? CGSize(width: 110, height: 12)
+            area = island == nil ? work : metrics.frame
         case .floating:
             top = metrics.unobstructedTop - 14
             capHeight = 52
@@ -302,10 +303,10 @@ public struct PanelLayout: Equatable {
         let spacious = resolved == .island && scene != .toolStrip
         let w = min(bounds.width, width + (spacious ? 20 : 0))
         let openHeight = capHeight + content + (spacious ? 12 : 0)
-        let restHeight = resolved == .notch ? max(38, originSize.height + 5) : (resolved == .island ? 48 : 44)
+        let restHeight = island?.height ?? (resolved == .notch ? max(38, originSize.height + 5) : (resolved == .island ? 48 : 44))
         let h = min(bounds.height, scene == .toolStrip ? restHeight : openHeight)
         let preferred = resolved == .floating ? floatingTopCenter : nil
-        let x = preferred?.x ?? (resolved == .notch ? camera?.midX : nil) ?? area.midX
+        let x = preferred?.x ?? island?.midX ?? (resolved == .notch ? camera?.midX : nil) ?? area.midX
         let inset = resolved == .floating ? min(120, bounds.height * 0.135) : 0
         let y = preferred?.y ?? (top - inset)
         frame = Self.clamped(size: CGSize(width: w, height: h), topCenter: CGPoint(x: x, y: y), in: bounds)
@@ -482,5 +483,60 @@ public enum PanelContour {
         }
         p.closeSubpath()
         return p
+    }
+}
+
+/// 16-inch PROLED XDR, default 2x scaling. These are the bounds of the
+/// resting macOS graphic, not sensor dimensions or the 59 pt menu bar slot.
+/// https://getdroppy.app/blog/droppy-camera-island-macbook-pro
+public enum CameraIsland {
+    public static let size = CGSize(width: 58, height: 31)
+    public static let topInset: CGFloat = 8.5
+    public static let hitPadding: CGFloat = 3.5
+    /// One near-square end cap per glyph, shared by hover and activities.
+    /// Keep these outside the system graphic and its central click target.
+    public static let wingWidth: CGFloat = 32
+
+    public static func idleFrame(in screen: CGRect) -> CGRect {
+        CGRect(x: floor(screen.midX) - size.width / 2, y: screen.maxY - topInset - size.height,
+               width: size.width, height: size.height)
+    }
+
+    /// Only called for an identified built-in island. AppKit reports the
+    /// clear areas in global points, including on scaled or offset screens.
+    /// Inscribe the receiver so it cannot take a neighbouring menu item's pixels.
+    static func receiver(in screen: CGRect, safeTop: CGFloat, left: CGRect?, right: CGRect?) -> CGRect? {
+        let band = max(safeTop, left?.height ?? 0, right?.height ?? 0)
+        guard (36...76).contains(band), screen.width > 0, screen.height > band else { return nil }
+        let scale = band / (2 * topInset + size.height)
+        let halfHeight = ((size.height / 2 + hitPadding) * scale).rounded()
+        let centerY = (screen.maxY - band / 2).rounded()
+        let centerX = floor(screen.midX)
+        var halfWidth = (size.width * scale / 2).rounded()
+        switch (left, right) {
+        case let (l?, r?):
+            let gap = r.minX - l.maxX
+            guard !l.isEmpty, !r.isEmpty, gap > 0, gap < screen.width * 0.07,
+                  abs((r.minX + l.maxX) / 2 - screen.midX) <= 2,
+                  abs(l.maxY - screen.maxY) <= 1, abs(r.maxY - screen.maxY) <= 1 else { return nil }
+            halfWidth = floor(min(centerX - l.maxX, r.minX - centerX))
+        case (nil, nil):
+            // Some display modes expose just a safe top inset.
+            break
+        default:
+            return nil
+        }
+        guard (18...52).contains(halfWidth) else { return nil }
+        return CGRect(x: centerX - halfWidth, y: centerY - halfHeight,
+                      width: 2 * halfWidth, height: 2 * halfHeight)
+    }
+
+    /// Keep both visible edges stationary during hover. Only a pull or
+    /// an opening workspace needs vertical room.
+    public static func silhouette(in envelope: CGRect, receiverHeight: CGFloat = size.height + 2 * hitPadding) -> CGRect {
+        let depth = max(0, envelope.height - receiverHeight)
+        let t = min(1, depth / 60)
+        let pad = hitPadding * (1 - t * t * (3 - 2 * t))
+        return envelope.insetBy(dx: 0, dy: pad)
     }
 }

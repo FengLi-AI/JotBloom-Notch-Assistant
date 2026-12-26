@@ -56,14 +56,16 @@ struct ActivityView: View {
         if let layout = surface.geometry, let signal = surface.signal {
             let full = surface.expanded && surface.revealed
             let box = full ? layout.expanded : layout.compact
-            let width = surface.revealed ? box.width : (layout.attached ? layout.camera.width : 48)
-            let height = surface.revealed ? box.height : (layout.attached ? layout.camera.height : 19)
+            let width = surface.revealed ? box.width : (layout.usesCamera ? layout.camera.width : 48)
+            let height = surface.revealed ? box.height : (layout.usesCamera ? layout.camera.height : 19)
+            let padding = full ? 0 : (box.height - layout.compactSilhouette.height) / 2
             let mask = ActivitySilhouette(attached: layout.attached, radius: full ? 32 : 26.5)
             ZStack(alignment: .top) {
                 mask.fill(StudioPalette.shell)
                     .overlay(mask.stroke(StudioPalette.text.opacity(0.16), lineWidth: 0.6))
-                    .frame(width: width, height: height)
+                    .frame(width: width, height: height - 2 * padding)
                     .shadow(color: .black.opacity(full ? 0.34 : 0.25), radius: full ? 12 : 8, y: full ? 5 : 2)
+                    .offset(y: padding)
                     .opacity(layout.attached || surface.revealed ? 1 : 0)
                 VStack(spacing: 0) {
                     // The transparent camera spacer takes the full height.
@@ -77,7 +79,7 @@ struct ActivityView: View {
                                     guard center.draggable(item.id) == file else { return NSItemProvider() }
                                     return NSItemProvider(object: file as NSURL)
                                 }
-                                .help("拖出文件，或轻点在访达中显示")
+                                .help("拖出文件，或点按展开详情")
                         } else { wing(right: true, signal: signal, layout: layout) }
                     }
                     .frame(height: layout.compact.height, alignment: .top)
@@ -109,8 +111,7 @@ struct ActivityView: View {
     private func wing(right: Bool, signal: NotchFeed.Signal, layout: ActivityGeometry) -> some View {
         let target = right ? layout.right : layout.left
         let pointing = surface.zone == (right ? .right : .left)
-        let description = right ? (signal.playing.map { "返回" + $0.name } ?? (signal.count > 1 ? "查看最近动态" :
-                                        signal.item?.kind == .reminder ? "查看提醒" : signal.item?.primary ?? "查看"))
+        let description = right ? (signal.playing.map { "返回" + $0.name } ?? (signal.count > 1 ? "展开最近动态" : "展开提醒详情"))
                                 : "收起这条动态"
         return Button { surface.tap(right: right) } label: {
             ZStack {

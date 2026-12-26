@@ -6,6 +6,7 @@ import JotBloomCore
 @MainActor
 class NotchDropView: NSView {
     weak var studioDrop: StudioDrop?
+    var wrapsIsland = false
     var isStatusItem: Bool { false }
     private var captureFrame: CGRect {
         if isStatusItem, let window { return window.convertToScreen(convert(bounds, to: nil)) }
@@ -109,7 +110,7 @@ class NotchDropView: NSView {
         wakeDelay?.cancel()
         wakeDelay = nil
         expectingHover = true
-        camera.wake.start(at: window.frame, reduced: camera.reduced())
+        camera.wake.start(at: window.frame, reduced: camera.reduced(), island: wrapsIsland)
     }
 
     /// Both tracking-area events and an edge landing from another app
@@ -125,6 +126,12 @@ class NotchDropView: NSView {
             return
         }
         guard !expectingHover else { return }
+        // The pill has its own inset. A dwell would let a reversing
+        // spring run away from the pointer.
+        if wrapsIsland {
+            resumeAfterDismissal(at: point)
+            return
+        }
         expectingHover = true
         wakeDelay = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 36_000_000) } catch { return }
@@ -136,7 +143,7 @@ class NotchDropView: NSView {
                 expectingHover = false
                 return
             }
-            camera.wake.start(at: current.frame, reduced: camera.reduced())
+            camera.wake.start(at: current.frame, reduced: camera.reduced(), island: wrapsIsland)
         }
     }
 
@@ -166,7 +173,7 @@ class NotchDropView: NSView {
         if !isStatusItem {
             let hasSignal = drop.signalVisible()
             drop.reserveEntry(true)
-            drop.wake.start(at: window.frame, reduced: drop.reduced(), extended: hasSignal)
+            drop.wake.start(at: window.frame, reduced: drop.reduced(), island: wrapsIsland, extended: hasSignal)
         }
         return true
     }

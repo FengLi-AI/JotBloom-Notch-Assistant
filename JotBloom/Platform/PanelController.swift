@@ -204,9 +204,14 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         studioDrop.signalVisible = { [weak self] in self?.activities.cameraOccupied == true }
         studioDrop.modern = { [weak self] in self?.panelState.modern == true }
         studioDrop.entryPreferences = { [weak self] in self?.panelState.preferences ?? PanelPreferences() }
-        studioDrop.attached = { [weak self] in self?.panelState.preferences.placement == .automatic }
+        studioDrop.attached = { [weak self] in
+#if JOTBLOOM_LAB
+            guard ScreenLocator.labScreen != .plain else { return false }
+#endif
+            return self?.panelState.preferences.placement == .automatic
+        }
         studioDrop.coversCamera = { [weak self] frame in
-            guard let self, panelState.modern, panelState.isPresented, panelState.anchor == .notch else { return false }
+            guard let self, panelState.modern, panelState.isPresented, panelState.usesCamera else { return false }
             return panel.frame.contains(CGPoint(x: frame.midX, y: frame.midY))
         }
         studioDrop.presented = { [weak self] in self?.panelState.isPresented == true }
@@ -2054,15 +2059,13 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         modernFrameTarget = nil
         expansionChangesAnimated = false
         panelState.fileShelfPreview = false
-        credentialTimeout?.cancel()
-        credentialTimeout = nil
         let entry = panelState.modern ? studioDrop.entry : nil
         // A click on the camera carries the default slot. A downward pull
         // explicitly requests a different tool and overrides the return.
         let requestedTool = entry != nil && entry != panelState.preferences.defaultSlot
         let resume = panelState.settingsSuspended && panelState.canSuspendSettings &&
             ((!requestedTool && !fileDragActive) || settingsModel?.hasUnsavedSystemPrompt == true)
-        panelState.settingsSuspended = false
+        suspendSettings(false)
         if !resume { panelState.resetForPresentation(entry: entry) }
         panelState.update(metrics: metrics)
         expansionChangesAnimated = true
@@ -2149,14 +2152,9 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     func dismiss() {
         // Directory selection preserves the route, scroll position and expanded size.
         guard !suspendedForDirectorySelection, retraction == nil, prepareForDismissal() else { return }
+        panel.toolMenu?.dismiss()
         let preservingEditor = panelState.fileShelfPreview
-        panelState.settingsSuspended = yieldingFocus && panelState.canSuspendSettings
-        if panelState.settingsSuspended && panelState.protectingCredentials {
-            credentialTimeout = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(600)) } catch { return }
-                self?.expireCredentialEntry()
-            }
-        }
+        suspendSettings(yieldingFocus && panelState.canSuspendSettings)
         modernFrameTarget = nil
         dragStart = nil
         pullStart = nil
@@ -2186,7 +2184,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             if panel.isKeyWindow { panel.resignKey() }
             surfaceMotion.prepare(from: current)
             surfaceMotion.attachShadow(panel.surfaceShadowView)
-            if panelState.anchor == .notch {
+            if panelState.usesCamera {
                 studioDrop.wake.beginFold(from: panel.frame) { [weak self] destination in
                     guard let self, retraction != nil else { return }
                     destination?.handoff?.headerHeight = panelState.capHeight
@@ -2225,11 +2223,23 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         resetDismissedRoute(preservingEditor: pending.preserveEditor)
     }
 
+    private func suspendSettings(_ suspended: Bool) {
+        credentialTimeout?.cancel()
+        credentialTimeout = nil
+        panelState.settingsSuspended = suspended
+        guard suspended, panelState.protectingCredentials else { return }
+        credentialTimeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(600)) } catch { return }
+            self?.expireCredentialEntry()
+        }
+    }
+
     private func expireCredentialEntry() {
-        guard !panelState.isPresented, panelState.settingsSuspended, panelState.protectingCredentials else { return }
+        guard !panelState.isPresented || isParked, panelState.settingsSuspended, panelState.protectingCredentials else { return }
         panelState.settingsSuspended = false
         settingsModel?.keyInputs.removeAll()
-        resetDismissedRoute(preservingEditor: false)
+        if isParked { panelState.closeSettings() }
+        else { resetDismissedRoute(preservingEditor: false) }
     }
 
     private func resetDismissedRoute(preservingEditor: Bool) {
@@ -2249,9 +2259,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     }
 
     func close() {
-        credentialTimeout?.cancel()
-        credentialTimeout = nil
-        panelState.settingsSuspended = false
+        suspendSettings(false)
         if retraction != nil { finishRetraction() }
         studioDrop.stop()
         expansionUpdateGeneration &+= 1
@@ -2270,6 +2278,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        if notification.object as? NSWindow === panel, !panel.isKeyWindow { panel.toolMenu?.dismiss() }
         if panelState.showsKeyboardHints { panelState.showsKeyboardHints = false }
         if notification.object as? NSWindow === panel, !panel.isKeyWindow, settingsModel?.recordingShortcut == true {
             settingsModel?.recordingShortcut = false
@@ -2296,7 +2305,14 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         guard panelState.isPresented, retraction == nil else { return }
         yieldingFocus = true
         defer { yieldingFocus = false }
+        // Keep a reachable entry on displays without a camera target. The
+        // strip's explicit close action still hides the window completely.
+        if parkFloatingWorkspace() { return }
         onRequestHide?()
+    }
+
+    func parkFloatingWorkspace() -> Bool {
+        panelState.modern && panelState.anchor == .floating && (isParked || park(onFocusLoss: true))
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -2599,7 +2615,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
         let materialView = PanelMaterialView(frame: .zero)
         materialView.studioDrop = studioDrop
         materialView.reservedCamera = { [weak self] in
-            guard let self, panelState.anchor == .notch else { return 0 }
+            guard let self, panelState.usesCamera else { return 0 }
             return panelState.notchWidth
         }
         materialView.headerHeight = { [weak self] in
@@ -2747,14 +2763,26 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
     var isParked: Bool { panelState.modern && panelState.isParked && !panelState.fileShelfPreview }
 
     @discardableResult
-    private func park() -> Bool {
-        guard panelState.isPresented, panelState.canPark, !panelState.isParked,
+    private func park(onFocusLoss: Bool = false) -> Bool {
+        // Nested editors have no manual parking control. Keep them mounted
+        // when the user switches apps on a camera-free display.
+        let floating = onFocusLoss && panelState.anchor == .floating && !panelState.fileShelfPreview &&
+            !panelState.showingIntro && settingsModel?.maintaining != true && settingsModel?.confirmingClear != true
+        guard panelState.isPresented, panelState.canPark || floating, !panelState.isParked,
               !fileDragActive, systemInteractionDepth == 0, !detailTransitionInProgress,
               !clipboardViewModel.confirmingClear, !clipboardViewModel.isClearing,
               fileShelfModel?.busy != true, fileShelfModel?.confirmingClear != true,
               chatModel?.confirmingDelete != true, chatModel?.authorizing != true,
               (panel.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
               promptModel?.flushEdit() != false else { return false }
+        if panelState.isSettingsOpen {
+            if panelState.canSuspendSettings { suspendSettings(true) }
+            else {
+                guard settingsModel?.allowLeavingPrompt() != false else { return false }
+                panelState.closeSettings()
+            }
+        }
+        panel.toolMenu?.dismiss()
         if panelState.insertion != nil { panelState.insertion = nil }
         panelState.putMirrorAway()
         panelState.isParked = true
@@ -2781,9 +2809,11 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
 
     func resumeFromStrip() {
         guard isParked else { return }
+        suspendSettings(false)
         panelState.isParked = false
         startStripMotion()
         if panel.isVisible { panel.makeKey() }
+        guard !panelState.isSettingsOpen else { return }
         // Restore focus without resetting search scopes, assistant routes or scroll positions.
         switch panelState.selectedTab {
         case .inspiration: inspirationViewModel.requestInputFocus()
@@ -2810,6 +2840,21 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             globalSearchViewModel.requestInputFocus()
         }
     }
+
+#if JOTBLOOM_LAB
+    func refreshLabScreen() {
+        guard let screen = NSScreen.screens.first else { return }
+        // Use the same restyle path as moving to another display. Keep the
+        // current page, draft, reading size and parked state intact.
+        studioDrop.wake.hide(immediately: true)
+        studioDrop.dismiss()
+        if panelState.preferences.placement != .automatic { panelState.preferences.placement = .automatic }
+        displayID = ScreenLocator.identifier(for: screen)
+        currentMetrics = ScreenLocator.metrics(for: screen)
+        if panelState.isPresented { queueLayout(restyle: true) }
+        else { onLayoutChange?() }
+    }
+#endif
 
 #if JOTBLOOM_LAB || (DEBUG && JOTBLOOM_LOCAL_DEVELOPMENT)
     func chooseLabTab(_ tab: PanelTab, parkAfter: Bool) {
@@ -3137,6 +3182,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             if change { onLayoutChange?() }
             guard let metrics = currentMetrics, panelState.isPresented, !suspendedForDirectorySelection else { return }
             if change {
+                panel.toolMenu?.dismiss()
                 pullStart = nil
                 studioDrop.dismiss()
                 panelState.update(metrics: metrics)
@@ -3180,6 +3226,7 @@ final class PanelController: NSObject, PanelPresenting, NSWindowDelegate, NSShar
             surfaceMotion.collapsedSize = CGSize(width: PanelGeometry.notchWidth(for: metrics),
                                                   height: PanelGeometry.notchHeight(for: metrics))
         }
+        surfaceMotion.wrapsIsland = style == .island && panelState.usesCamera
         panel.outlineStyle = style
     }
 
@@ -3549,11 +3596,23 @@ final class PanelCameraHandoff {
         arrow.contentsScale = mark.contentsScale
     }
 
-    func preview(on host: CALayer, rect: CGRect, cameraSize: CGSize, light: Bool = false) {
+    /// Use the same reveal in both directions, including the last frame
+    /// before a closing workspace hands the glyphs back to StudioWake.
+    static func glyphOpacity(wing: CGFloat, island: Bool) -> CGFloat {
+        guard island else { return min(1, max(0, (wing - 16) / 27)) }
+        // Wait until the chevron fits. Finish the fade before the spring
+        // settles so its last few pixels cannot pulse the icons.
+        let start: CGFloat = 12
+        let end = CameraIsland.wingWidth - 2
+        let t = min(1, max(0, (wing - start) / (end - start)))
+        return t * t * (3 - 2 * t)
+    }
+
+    func preview(on host: CALayer, rect: CGRect, cameraSize: CGSize, light: Bool = false, island: Bool = false) {
         let side = (rect.width - cameraSize.width) / 2
-        inset = side / 2 + 3
+        inset = side / 2 + (island ? 0 : 3)
         centerY = cameraSize.height / 2
-        initialOpacity = min(1, max(0, (side - 16) / 27))
+        initialOpacity = Self.glyphOpacity(wing: side, island: island)
         place(on: host, rect: rect, progress: 0, content: 0, light: light)
     }
 
@@ -3645,6 +3704,7 @@ private final class PanelSurfaceMotion {
     private typealias Track = PanelSpring
 
     var style: PanelOutline.Style = .classic
+    var wrapsIsland = false
     var collapsedSize = CGSize(width: 175, height: 32)
     private let body = CAShapeLayer()
     private let movingShadow = CAShapeLayer()
@@ -3786,7 +3846,7 @@ private final class PanelSurfaceMotion {
         tracks = starts.indices.map { i in
             if i == 5 {
                 // Land the mark and chevron before the live controls take over.
-                let active = style == .attached
+                let active = style == .attached || handoff != nil
                 let lag = active && !opening && abs(velocities[i]) <= 0.05 ? 0.038 : 0
                 return Track(start: active ? starts[i] : ends[i], end: ends[i],
                              velocity: active ? velocities[i] : 0, response: opening ? 0.252 : 0.20,
@@ -3841,7 +3901,10 @@ private final class PanelSurfaceMotion {
         let rect = CGRect(x: (layoutSize.width - max(1, state.size.width)) / 2,
                           y: layoutSize.height - max(1, state.size.height),
                           width: max(1, state.size.width), height: max(1, state.size.height))
-        let path = PanelOutline.path(in: rect, radius: state.radius, shoulder: state.shoulder, style: style)
+        // Carry the same visible silhouette through the transfer from the
+        // hover window. Its transparent input padding is never painted.
+        let outline = wrapsIsland ? CameraIsland.silhouette(in: rect, receiverHeight: collapsedSize.height) : rect
+        let path = PanelOutline.path(in: outline, radius: state.radius, shoulder: state.shoulder, style: style)
         // The mask has inverse shoulders as well as rounded corners.
         // Reveal live controls only once both glyphs fit inside it.
         let ink = min(1, max(0, (state.contentOpacity - 0.12) / 0.88))
@@ -3850,13 +3913,14 @@ private final class PanelSurfaceMotion {
         let opacity = reveal * reveal * (3 - 2 * reveal)
         body.frame = CGRect(origin: .zero, size: layoutSize); body.path = path
         host?.path = path
-        if style == .attached {
+        if style == .attached || handoff != nil {
             let p = min(1, max(0, state.unfold))
             if let surface {
                 handoff?.place(on: surface, rect: rect, progress: p, content: opacity,
                                light: lightShell)
                 if !opening, let handoff {
-                    let room = Float(min(1, max(0, (rect.width - collapsedSize.width - 32) / 54)))
+                    let wing = (rect.width - collapsedSize.width) / 2
+                    let room = Float(PanelCameraHandoff.glyphOpacity(wing: wing, island: wrapsIsland))
                     handoff.mark.opacity *= room
                     handoff.arrow.opacity *= room
                 }
@@ -3867,7 +3931,8 @@ private final class PanelSurfaceMotion {
             let shadowRect = CGRect(x: canvas.midX - rect.width / 2,
                                     y: canvas.maxY - PanelOutline.canvasPadding - rect.height,
                                     width: rect.width, height: rect.height)
-            movingShadow.path = PanelOutline.path(in: shadowRect, radius: state.radius, shoulder: state.shoulder, style: style)
+            let shadowOutline = wrapsIsland ? CameraIsland.silhouette(in: shadowRect, receiverHeight: collapsedSize.height) : shadowRect
+            movingShadow.path = PanelOutline.path(in: shadowOutline, radius: state.radius, shoulder: state.shoulder, style: style)
             movingShadow.shadowPath = movingShadow.path
         }
         // The physical notch supplies the hidden endpoint; only its final seam fades.
@@ -3895,7 +3960,7 @@ private final class PanelSurfaceMotion {
                 layer.opacity = Float(p)
                 // Keep the live header on the same baseline as the two
                 // camera glyphs, including when reopening mid-dismissal.
-                let offset = style == .attached ? 0 : (1 - p) * (layer.isGeometryFlipped ? -8 : 8)
+                let offset = style == .attached || handoff != nil ? 0 : (1 - p) * (layer.isGeometryFlipped ? -8 : 8)
                 layer.transform = CATransform3DMakeTranslation(0, offset, 0)
                 layer.filters = nil
                 continue
@@ -3942,7 +4007,10 @@ private final class PanelSurfaceMotion {
     }
 }
 
-private final class JotBloomPanel: NSPanel, StudioSharingWindow {
+private final class JotBloomPanel: NSPanel, StudioSharingWindow, StudioToolMenuHost {
+    weak var toolMenu: StudioToolMenu?
+    var menuSurface: NSView? { (contentView as? PanelCanvas)?.surface }
+
     func share(_ text: String, from anchor: NSView) {
         (delegate as? PanelController)?.presentShare(text, from: anchor)
     }
@@ -4025,10 +4093,12 @@ private final class JotBloomPanel: NSPanel, StudioSharingWindow {
         softShadowWindow?.order(.below, relativeTo: windowNumber)
     }
     override func orderOut(_ sender: Any?) {
+        toolMenu?.dismiss()
         softShadowWindow?.orderOut(nil)
         super.orderOut(sender)
     }
     override func close() {
+        toolMenu?.dismiss()
         if let shadow = softShadowWindow { removeChildWindow(shadow); shadow.close(); softShadowWindow = nil }
         super.close()
     }
@@ -4087,6 +4157,7 @@ private final class JotBloomPanel: NSPanel, StudioSharingWindow {
 #endif
 
     override func sendEvent(_ event: NSEvent) {
+        if toolMenu?.handle(event) == true { return }
         if event.type == .flagsChanged {
             onCommandHeld?(event.modifierFlags.contains(.command))
         }
@@ -4163,6 +4234,7 @@ private final class JotBloomPanel: NSPanel, StudioSharingWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, toolMenu?.handle(event) == true { return true }
         if event.type == .keyDown, onSettingsKey?(event) == true { return true }
         if event.type == .keyDown { onKeyboardInteraction?() }
         if event.type == .keyDown, event.keyCode == UInt16(kVK_Escape) {
@@ -4300,6 +4372,7 @@ private final class PanelCanvas: NSView {
     override func layout() {
         super.layout()
         let rect = area ?? bounds
+        if surface.frame.size != rect.size { (window as? StudioToolMenuHost)?.toolMenu?.dismiss() }
         if surface.frame != rect { surface.frame = rect }
     }
 }

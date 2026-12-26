@@ -55,7 +55,7 @@ struct ConnectionSettings: View {
             } label: {
                 Label(model.players.isEmpty ? "添加其他播放器" : "其他播放器 · \(model.players.count)", systemImage: "plus.circle")
             }.fixedSize()
-            Text(model.audioError ? "暂时无法读取输出状态。" : "已包含常见播放器和浏览器。网页暂停后可能仍有输出，点按只会回到浏览器。系统灵动岛不重复显示。")
+            Text(model.audioError ? "暂时无法读取输出状态。" : "已包含常见播放器和浏览器。网页暂停后可能仍有输出，点按只会回到浏览器。选择「灵动岛下方」时不显示音波。")
                 .font(.system(size: 11.5)).foregroundStyle(StudioPalette.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(.leading, 33).padding(.bottom, 13)
             .onAppear(perform: refreshPlayers)

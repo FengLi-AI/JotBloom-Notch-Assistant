@@ -610,9 +610,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard settingsModel?.blocksPanelInteraction != true else { return }
             coordinator?.toggle()
         }
-        hotZoneController.reservesSystemIsland = { [weak panelController] in
-            panelController?.interfacePreferences.reservesSystemIsland == true
-        }
         hotZoneController.fileShelf = fileShelfDrag
         hotZoneController.assistantDrop = assistant.drop
         panelController.pasteTextOnDemand = { [weak pasteboardClient] in
@@ -946,11 +943,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if coordinator?.isVisible != true { coordinator?.show() }
             panelController?.chooseLabTab(tab, parkAfter: parked)
         }
-        lab.hideWorkspace = { [weak coordinator] in
-            if coordinator?.isVisible == true { coordinator?.hide(restoreFocus: false) }
+        lab.hideWorkspace = { [weak coordinator, weak panelController] in
+            guard coordinator?.isVisible == true, panelController?.parkFloatingWorkspace() != true else { return }
+            coordinator?.hide(restoreFocus: false)
         }
 #endif
 #if JOTBLOOM_LAB
+        lab.displayChanged = { [weak panelController, weak coordinator] showingSignal in
+            let floating = ScreenLocator.labScreen == .plain
+            if !floating, showingSignal, panelController?.isParked == true {
+                coordinator?.hide(restoreFocus: false)
+            }
+            panelController?.refreshLabScreen()
+            // A hidden camera display already has an entry. Only the
+            // camera-free display needs a window to remain reachable.
+            if floating, !showingSignal, coordinator?.isVisible != true { coordinator?.show() }
+        }
         menuBarController.onDevelopmentControls = { [weak lab] in lab?.show() }
         lab.show()
 #else

@@ -22,6 +22,7 @@ final class StudioLandingSurface {
     private var motion: CaptureMotion?
     private var closing: (() -> Void)?
     private var attached = true
+    private var shoulders = true
     private var reduced = false
     private var released = false
     private weak var stage: NSView?
@@ -102,6 +103,9 @@ final class StudioLandingSurface {
             released = false
         }
         attached = layout.attached
+        // Only a notch is flush with the screen edge. An island keeps its
+        // rounded upper corners when a drag replaces the compact surface.
+        shoulders = attached && panel.screen.flatMap { ScreenLocator.metrics(for: $0).islandEntry } == nil
         gap = layout.cameraWidth
         self.reduced = reduced
         pointer = nil
@@ -192,7 +196,7 @@ final class StudioLandingSurface {
         guard let stage, let contents, let motion else { return true }
         let rect = stage.bounds
         let frame = motion.frame(in: rect, at: CACurrentMediaTime())
-        let path = PanelContour.path(in: frame.bounds, attached: attached, radius: frame.radius, shoulder: frame.shoulder)
+        let path = PanelContour.path(in: frame.bounds, attached: shoulders, radius: frame.radius, shoulder: frame.shoulder)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // Same path, same pixel origin, same transaction. The shadow is
