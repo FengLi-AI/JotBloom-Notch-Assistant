@@ -7,6 +7,7 @@
   const menu = $('.menu')
   const content = {
     quick: ['速记小窗', '移动指针展开速记工具。选中文字后，可以直接问助手。'],
+    switcher: ['工具菜单', '按住左上角的「萌生」，滑到要用的工具再松手。也可以点开菜单后选择。'],
     insert: ['插入素材', '在光标处插入剪贴板、提示词或灵感中的文字。'],
     inspiration: ['速记大窗', '拉动底部手柄，给长一点的想法多留些空间。'],
     library: ['灵感库', '浏览分类和原文，从一条笔记继续编辑或交给助手。'],
@@ -23,7 +24,7 @@
   const keys = Object.keys(content)
   const updated = new Set(['quick','inspiration','insert','stage','tools'])
   const urlFor = (key, tone) => {
-    const folder = updated.has(key) ? '1.3.1' : '1.3.0'
+    const folder = key === 'switcher' ? '1.3.2' : updated.has(key) ? '1.3.1' : '1.3.0'
     return 'assets/'+folder+'/'+tone+'-'+key+(key === 'mirror' ? '.webp' : '.png')
   }
   const setPressed = (nodes, on) => nodes.forEach(el => el.setAttribute('aria-pressed', String(on(el))))
@@ -59,7 +60,7 @@
     }
     if (versions.get(img) !== version) return
     img.src = url
-    img.alt = '萌生 1.3.1 · ' + content[key][0] + (tone === 'light' ? ' · 浅色' : ' · 深色')
+    img.alt = '萌生 1.3.2 · ' + content[key][0] + (tone === 'light' ? ' · 浅色' : ' · 深色')
     img.dataset.screen = key
     parent.removeAttribute('aria-busy')
     ready?.()
