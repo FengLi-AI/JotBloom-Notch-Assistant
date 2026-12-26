@@ -439,7 +439,9 @@ struct StudioGlass: ViewModifier {
         if role == .primary && contrast == .standard {
             content.modifier(StudioActionSurface(shape: Capsule(), active: true))
         } else {
-            let shape = Capsule(style: .continuous)
+            // A continuous inset capsule can leave short straight strokes
+            // outside its ends, especially as the control becomes a circle.
+            let shape = Capsule(style: .circular)
             content
                 .background(role == .primary ? Color(red: 0.02, green: 0.30, blue: 0.79) : StudioPalette.well, in: shape)
                 .overlay(shape.strokeBorder(StudioPalette.text.opacity(contrast == .increased ? 0.52 : (scheme == .dark ? 0.13 : 0.08)),

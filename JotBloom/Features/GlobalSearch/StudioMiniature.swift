@@ -1,30 +1,54 @@
 import JotBloomCore
 import SwiftUI
 
-/// Tiny objects for the six-place launcher. Each movement is driven by
-/// selection, without an idle animation or a separate timer.
+/// Shared by the search launcher and the quick note controls. Nothing
+/// animates at rest, and the caller controls the timing and reduced motion.
 struct StudioMiniature: View {
-    let slot: PanelSlot
+    private enum Subject {
+        case tool(PanelSlot)
+        case insertion(replacing: Bool)
+    }
+    private let subject: Subject
     let active: Bool
+    /// The launcher always renders fully opened objects. The note toolbar
+    /// drives their silhouettes and materials directly from its layout.
+    private let detail: CGFloat
+
+    init(slot: PanelSlot, active: Bool, detail: CGFloat = 1) {
+        subject = .tool(slot)
+        self.active = active
+        self.detail = detail
+    }
+
+    init(insertReplacing: Bool, active: Bool, detail: CGFloat) {
+        subject = .insertion(replacing: insertReplacing)
+        self.active = active
+        self.detail = detail
+    }
 
     private let ice = Color(red: 0.79, green: 0.95, blue: 1)
     private let sky = Color(red: 0.22, green: 0.78, blue: 1)
     private let ocean = Color(red: 0.025, green: 0.37, blue: 0.99)
     private let iris = Color(red: 0.31, green: 0.25, blue: 0.97)
     private let edge = Color.white.opacity(0.55)
+    private let ink = StudioPalette.text.opacity(0.94)
+    // Establish the solid body first, then reveal its contents.
+    private var surface: CGFloat { detail * (2 - detail) }
 
     var body: some View {
         Group {
-            switch slot {
-            case .clipboard: clipboard
-            case .prompts: prompts
-            case .fileShelf: tray
-            case .chat: assistant
+            switch subject {
+            case .tool(.clipboard): clipboard
+            case .tool(.prompts): prompts
+            case .tool(.fileShelf): tray
+            case .tool(.chat): assistant
+            case .insertion(let replacing): insertion(replacing: replacing)
             default: EmptyView()
             }
         }
         .frame(width: 34, height: 30)
-        .shadow(color: .black.opacity(0.18), radius: 2, y: 1.5)
+        .shadow(color: .black.opacity(0.18 * detail), radius: 2, y: 1.5)
+        .accessibilityHidden(true)
     }
 
     private func enamel(_ colors: Color...) -> LinearGradient {
@@ -38,9 +62,38 @@ struct StudioMiniature: View {
             .frame(width: width, height: height)
     }
 
+    private func insertion(replacing: Bool) -> some View {
+        ZStack {
+            ZStack {
+                Circle().fill(enamel(ice, sky, ocean, iris))
+                    .overlay(Circle().strokeBorder(edge, lineWidth: 0.7))
+                    .frame(width: 26, height: 26)
+                Circle().fill(enamel(sky, ocean, iris))
+                    .overlay(Circle().strokeBorder(.white.opacity(0.32), lineWidth: 0.6))
+                    .frame(width: 22, height: 22)
+                    .offset(y: active ? -1.4 : -0.5)
+            }
+            .scaleEffect(0.48 + 0.52 * detail)
+            .opacity(detail)
+            let symbol = Image(systemName: replacing ? "arrow.left.arrow.right" : "plus")
+                .font(.system(size: replacing ? 16 : 18, weight: .semibold, design: .rounded))
+            symbol.foregroundStyle(ink)
+                .overlay(symbol.foregroundStyle(.white).opacity(detail))
+                .scaleEffect(1 - (replacing ? 0.22 : 0.17) * detail)
+                .shadow(color: iris.opacity(0.48 * detail), radius: 0.8, y: 0.8)
+                .rotationEffect(.degrees(-40 * detail * (1 - detail)))
+                .offset(y: (active ? -1.4 : -0.5) * detail)
+        }
+    }
+
     private var clipboard: some View {
         ZStack {
-            sheet(22, 25, 5, enamel(sky, ocean, iris))
+            let board = RoundedRectangle(cornerRadius: 3.4 + 1.6 * detail, style: .continuous)
+            board.fill(enamel(sky, ocean, iris))
+                .overlay(board.strokeBorder(edge, lineWidth: 0.65))
+                .opacity(surface)
+                .overlay(board.strokeBorder(ink.opacity(1 - surface), lineWidth: 2 - detail))
+                .frame(width: 17 + 5 * detail, height: 21 + 4 * detail)
             sheet(17.5, 20, 3, enamel(.white, ice))
                 .overlay {
                     VStack(alignment: .leading, spacing: 2.2) {
@@ -51,18 +104,25 @@ struct StudioMiniature: View {
                     }.offset(y: 1)
                 }
                 .shadow(color: iris.opacity(0.35), radius: 1, y: 1)
-                .rotationEffect(.degrees(active ? 11 : 0), anchor: .bottom)
-                .offset(x: active ? 2 : 0, y: active ? -2 : 0.5)
+                .scaleEffect(0.7 + 0.3 * detail, anchor: .bottom)
+                .opacity(detail * detail)
+                .rotationEffect(.degrees(active ? 11 * detail : 0), anchor: .bottom)
+                .offset(x: active ? 2 * detail : 0, y: 0.5 - (active ? 2.5 * detail : 0))
             ZStack {
-                Circle().fill(enamel(.white, ice, sky)).frame(width: 6, height: 6)
-                    .overlay(Circle().fill(ocean).frame(width: 2.5, height: 2.5))
+                Circle().fill(enamel(.white, ice, sky))
+                    .overlay(Circle().fill(ocean).frame(width: 2.5, height: 2.5)).opacity(detail)
+                    .overlay(Circle().strokeBorder(ink.opacity(1 - detail), lineWidth: 1.6))
+                    .frame(width: 5 + detail, height: 5 + detail)
                     .offset(y: -2.5)
                 sheet(12, 4.5, 1.75, enamel(.white, ice, sky))
-            }.shadow(color: ocean.opacity(0.58), radius: 0.7, y: 0.9)
-                .offset(y: active ? -12 : -10)
+                    .opacity(detail)
+                    .background(ink.opacity(1 - detail), in: RoundedRectangle(cornerRadius: 1.5))
+                    .scaleEffect(x: 0.75 + 0.25 * detail, y: 0.78 + 0.22 * detail)
+            }.shadow(color: ocean.opacity(0.58 * detail), radius: 0.7, y: 0.9)
+                .offset(y: -9 - (active ? 3 : 1) * detail)
         }
-        .rotationEffect(.degrees(active ? -8 : -3))
-        .offset(y: 1)
+        .rotationEffect(.degrees((active ? -8 : -3) * detail))
+        .offset(y: 1.7 - 0.7 * detail)
     }
 
     private var prompts: some View {
@@ -114,13 +174,28 @@ struct StudioMiniature: View {
 
     private var tray: some View {
         ZStack {
-            sheet(25, 18, 4.5, enamel(ocean, iris)).offset(y: -0.5)
+            // The top corners straighten out as the two files rise. The
+            // front edge below remains a single path throughout the motion.
+            Path { p in
+                let inset = 6 - 4 * detail
+                p.move(to: CGPoint(x: 0, y: 10))
+                p.addLine(to: CGPoint(x: inset - 1, y: 1.8))
+                p.addQuadCurve(to: CGPoint(x: inset + 2, y: 0), control: CGPoint(x: inset, y: 0))
+                p.addLine(to: CGPoint(x: 26 - inset, y: 0))
+                p.addQuadCurve(to: CGPoint(x: 29 - inset, y: 1.8), control: CGPoint(x: 28 - inset, y: 0))
+                p.addLine(to: CGPoint(x: 28, y: 10))
+            }
+            .stroke(ink.opacity(1 - surface), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .frame(width: 28, height: 10).offset(y: -4.5)
+            sheet(25, 18, 4.5, enamel(ocean, iris)).offset(y: -0.5).opacity(surface)
             sheet(19, 15, 3, enamel(Color(red: 0.72, green: 0.81, blue: 1), iris))
-                .rotationEffect(.degrees(active ? -21 : -9), anchor: .bottom)
-                .offset(y: active ? -8 : -5)
+                .rotationEffect(.degrees((active ? -21 : -9) * detail), anchor: .bottom)
+                .offset(y: (active ? -8 : -5) * detail)
+                .opacity(detail)
             sheet(20, 14, 3, enamel(.white, ice, sky))
-                .rotationEffect(.degrees(active ? 14 : 5), anchor: .bottom)
-                .offset(y: active ? -5 : -2)
+                .rotationEffect(.degrees((active ? 14 : 5) * detail), anchor: .bottom)
+                .offset(y: (active ? -5 : -2) * detail)
+                .opacity(detail)
             let lip = Path { p in
                 p.move(to: .init(x: 2, y: 0))
                 p.addLine(to: .init(x: 8, y: 0))
@@ -137,18 +212,23 @@ struct StudioMiniature: View {
             }
             lip.fill(enamel(sky, ocean, iris))
                 .overlay(lip.stroke(edge, lineWidth: 0.6))
+                .opacity(surface)
+                .overlay(lip.stroke(ink.opacity(1 - surface), style: StrokeStyle(lineWidth: 2.5, lineJoin: .round)))
                 .frame(width: 28, height: 13)
-                .shadow(color: ocean.opacity(0.32), radius: 1, y: -0.6)
-                .rotation3DEffect(.degrees(active ? -26 : 0), axis: (1, 0, 0), anchor: .bottom)
+                .shadow(color: ocean.opacity(0.32 * detail), radius: 1, y: -0.6)
+                .scaleEffect(x: 1, y: active ? 1 - 0.1 * detail : 1, anchor: .bottom)
                 .offset(y: 5)
-        }.offset(y: 1)
+        }
+        .scaleEffect(0.74 + 0.26 * detail)
+        .offset(y: -0.9 + 1.9 * detail)
     }
 
     private var assistant: some View {
         ZStack {
             let diamond = Glint()
             ZStack {
-                diamond.fill(enamel(ice, sky, ocean, iris))
+                diamond.fill(ink)
+                    .overlay(diamond.fill(enamel(ice, sky, ocean, iris)).opacity(detail))
                 Path { p in
                     p.move(to: .init(x: 0, y: 13))
                     p.addLine(to: .init(x: 13, y: 13))
@@ -159,21 +239,24 @@ struct StudioMiniature: View {
                     p.addLine(to: .init(x: 26, y: 13))
                     p.closeSubpath()
                 }.fill(enamel(.white, ice, Color(red: 0.46, green: 0.49, blue: 1)))
-                    .clipShape(diamond)
-                diamond.stroke(edge, lineWidth: 0.6)
+                    .clipShape(diamond).opacity(detail)
+                diamond.stroke(edge.opacity(detail), lineWidth: 0.6)
             }
             .frame(width: 26, height: 26)
-            .rotationEffect(.degrees(active ? 19 : 0))
+            .rotationEffect(.degrees(active ? 19 * detail : 0))
             .offset(x: 2.5, y: 2)
-            diamond.fill(enamel(ice, sky, ocean))
+            diamond.fill(ink)
+                .overlay(diamond.fill(enamel(ice, sky, ocean)).opacity(detail))
                 .frame(width: 10, height: 10)
-                .rotationEffect(.degrees(active ? -28 : 0))
-                .offset(x: active ? -9 : -10, y: active ? -11 : -7)
-            diamond.fill(enamel(ice, Color(red: 0.52, green: 0.6, blue: 1), iris))
+                .rotationEffect(.degrees(active ? -28 * detail : 0))
+                .offset(x: -10 + (active ? detail : 0), y: -6 - (active ? 5 : 1) * detail)
+            diamond.fill(ink)
+                .overlay(diamond.fill(enamel(ice, Color(red: 0.52, green: 0.6, blue: 1), iris)).opacity(detail))
                 .frame(width: 6, height: 6)
-                .scaleEffect(active ? 1.4 : 1)
-                .offset(x: active ? 12 : 10, y: active ? -9 : -11)
+                .scaleEffect(active ? 1 + 0.4 * detail : 1)
+                .offset(x: -2 + (active ? 14 : 12) * detail, y: -13 + (active ? 4 : 2) * detail)
         }
+        .scaleEffect(0.75 + 0.25 * detail)
     }
 
     private struct Glint: Shape {

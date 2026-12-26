@@ -327,7 +327,6 @@ struct StudioCapture: View {
     @State private var templatesError = false
     @State private var pasteFailed = false
     @State private var pasteAttempt = 0
-    @State private var fan = false
     @State private var flight: CGFloat = 0
     @State private var accepting = false
     @State private var delivered: Int64?
@@ -382,7 +381,7 @@ struct StudioCapture: View {
                         insertToolbar(source, compact: compact)
                             .transition(reduced ? .identity : .opacity)
                     } else {
-                        tools(compact: compact, labels: bounds.size.width >= 545)
+                        tools(width: max(0, bounds.size.width - inset * 2), compact: compact)
                             .transition(reduced ? .identity : .opacity)
                     }
                 }
@@ -528,70 +527,29 @@ struct StudioCapture: View {
         }.font(.system(size: 12)).frame(height: 24)
     }
 
-    private func tools(compact: Bool, labels: Bool) -> some View {
+    private func tools(width: CGFloat, compact: Bool) -> some View {
         let quoting = cursor.hasSelection && !empty
-        return HStack(spacing: compact ? 6 : 10) {
-            HStack(spacing: compact ? 0 : 5) {
-                Button { select(.inspirationLibrary) } label: {
-                    HStack(spacing: 6) {
-                        NoteStack(open: fan || receiving, filled: !model.recentInspirations.isEmpty, size: 23)
-                        if !compact {
-                            Text("灵感库").font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(StudioPalette.text)
-                        }
-                    }
-                    .padding(.horizontal, 7).frame(height: 40)
-                }.buttonStyle(StudioPress(radius: 20)).onHover { fan = $0 }
-                    .accessibilityLabel("打开灵感库").help("浏览灵感与提示词")
-                if !compact {
-                    Capsule().fill(StudioPalette.text.opacity(0.14)).frame(width: 1, height: 19)
-                        .padding(.horizontal, 2)
-                }
-                tool("剪贴板", "clipboard") { select(.clipboard) }
-                if !compact { tool("中转站", "tray") { select(.fileShelf) } }
-                Button { openInsertion() } label: {
-                    HStack(spacing: 4) {
-                        StudioGlyph(quoting ? "arrow.left.arrow.right" : "plus", labels ? 15 : 18)
-                        if labels {
-                            Text(quoting ? "替换" : "插入").font(.system(size: 13, weight: .medium))
-                        }
-                    }
-                    .frame(width: labels ? 68 : 38, height: 39)
-                    .foregroundStyle(StudioPalette.text)
-                }.buttonStyle(StudioPress(radius: 19))
-                    .accessibilityLabel(quoting ? "替换所选文字" : "在光标处插入")
-                    .help(quoting ? "选择一条素材替换选中文字" : "在光标处插入剪贴板文字、提示词或灵感")
-            }
-            .padding(.horizontal, 6).frame(height: 46)
-            .modifier(StudioGlass(link: controls, key: "collection"))
-            Spacer(minLength: 1)
-            Button {
+        let pasting = empty && !model.isSaving
+        let success = accepting && saved
+        return StudioCaptureBar(
+            width: width, compact: compact, controls: controls, quoting: quoting,
+            filled: !model.recentInspirations.isEmpty, receiving: receiving,
+            attention: state.assistantNeedsAttention,
+            primary: success ? .received : model.isSaving ? .saving : pasting ? .paste : .save,
+            canCommit: model.isReady && !model.isSaving && (pasting || model.canSave),
+            overCommit: $overCommit, select: select, insert: openInsertion,
+            ask: {
                 guard !cursor.composing else { return }
                 if quoting, let quote = cursor.selectedText, !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     state.onDraftQuote?(quote)
                 } else { select(.chat) }
-            } label: {
-                HStack(spacing: 5) {
-                    StudioGlyph("sparkles", quoting && labels ? 16 : 19)
-                    if quoting && labels {
-                        Text("问助手").font(.system(size: 13, weight: .medium))
-                            .fixedSize().transition(.opacity)
-                    }
-                }
-                    .frame(width: quoting && labels ? 86 : 46, height: 46)
-                    .contentShape(Capsule())
-                    .modifier(StudioGlass(role: .control))
-                    .overlay(alignment: .topTrailing) {
-                        if state.assistantNeedsAttention {
-                            Circle().fill(StudioPalette.attention).frame(width: 8, height: 8)
-                        }
-                    }
-            }.buttonStyle(StudioPress(radius: 23))
-                .help(quoting ? "将所选文字引用到助手输入框，确认后再发送" : "打开助手，保留速记")
-                .accessibilityLabel(quoting ? "引用所选文字问助手" : "打开助手")
-                .animation(reduced ? nil : StudioPalette.motion, value: quoting)
-            commit
-        }.frame(height: 48)
+            },
+            commit: {
+                guard !cursor.composing, !success else { return }
+                if pasting { paste() }
+                else { model.save() }
+            }
+        )
     }
 
     private func openInsertion() {
@@ -647,37 +605,6 @@ struct StudioCapture: View {
             }.buttonStyle(StudioPress(radius: 23)).help("取消插入").accessibilityLabel("取消插入")
         }
         .frame(height: 48)
-    }
-
-    private func tool(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            StudioGlyph(icon, 18, weight: .medium)
-                .foregroundStyle(StudioPalette.text).frame(width: 38, height: 39)
-        }.buttonStyle(StudioPress(radius: 17)).accessibilityLabel(title).help(title)
-    }
-
-    private var commit: some View {
-        let pasting = empty && !model.isSaving
-        let success = accepting && saved
-        let title = success ? "已收录" : model.isSaving ? "保存中" : pasting ? "粘贴" : "保存"
-        return Button {
-            guard !cursor.composing, !success else { return }
-            if pasting { paste() }
-            else { model.save() }
-        } label: {
-            HStack(spacing: 7) {
-                StudioGlyph(pasting && !success ? "doc.on.clipboard" : "checkmark", 15.5, weight: .semibold)
-                Text(title).font(.system(size: 15, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .frame(width: 98, height: 46)
-            .modifier(StudioGlass(role: .primary, link: controls, key: "commit"))
-            .contentShape(Capsule())
-        }.buttonStyle(StudioPress(hoverFill: .white.opacity(0.14), radius: 22))
-            .disabled(!model.isReady || model.isSaving || (!pasting && !model.canSave))
-            .onHover { overCommit = $0 }
-            .help(success ? title : pasting ? "粘贴一次文字，不开启剪贴板记录" : "保存到灵感库")
-            .accessibilityLabel(title)
     }
 
     private func paste() {
@@ -762,16 +689,22 @@ struct NoteStack: View {
     var open: Bool
     var filled: Bool
     var size: CGFloat = 25
+    var detail: CGFloat = 1
     @Environment(\.bloomReduceMotion) private var reduced
 
     var body: some View {
         ZStack {
-            FoldedNote(angle: open ? -32 : -19, tint: Color(red: 0.28, green: 0.29, blue: 1), size: size)
-                .offset(x: -size * (open ? 0.34 : 0.22), y: -size * (open ? 0.18 : 0.07))
-            FoldedNote(angle: open ? 24 : 14, tint: Color(red: 0.07, green: 0.66, blue: 1), size: size)
-                .offset(x: size * (open ? 0.37 : 0.24), y: -size * (open ? 0.18 : 0.04))
-            FoldedNote(angle: open ? -6 : -3, tint: Color(red: 0.72, green: 0.90, blue: 1), size: size, filled: filled)
-                .offset(y: size * 0.09)
+            FoldedNote(angle: open ? -32 : -19, tint: Color(red: 0.28, green: 0.29, blue: 1),
+                       size: size, detail: detail, spine: 10.5)
+                .offset(x: -size * (open ? 0.34 : 0.22) * detail,
+                        y: -9 * (1 - detail) - size * (open ? 0.18 : 0.07) * detail)
+            FoldedNote(angle: open ? 24 : 14, tint: Color(red: 0.07, green: 0.66, blue: 1),
+                       size: size, detail: detail, spine: 14.5)
+                .offset(x: size * (open ? 0.37 : 0.24) * detail,
+                        y: -5.8 * (1 - detail) - size * (open ? 0.18 : 0.04) * detail)
+            FoldedNote(angle: open ? -6 : -3, tint: Color(red: 0.72, green: 0.90, blue: 1),
+                       size: size, filled: filled, detail: detail)
+                .offset(y: 3 * (1 - detail) + size * 0.09 * detail)
         }.frame(width: size * 1.65, height: size * 1.44)
             .animation(reduced ? nil : .interpolatingSpring(stiffness: 302, damping: 17), value: open)
             .accessibilityHidden(true)
@@ -783,9 +716,14 @@ private struct FoldedNote: View {
     let tint: Color
     let size: CGFloat
     var filled = true
+    var detail: CGFloat = 1
+    var spine: CGFloat?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.21, style: .continuous)
+        // Keep the face opaque as the two spines unfold behind it.
+        let coverage = 1 - (1 - detail) * (1 - detail) * (1 - detail)
+        let unfold = spine == nil ? detail : detail * detail
         shape.fill(LinearGradient(colors: [tint, tint.opacity(0.94)], startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 shape.fill(LinearGradient(colors: [.white.opacity(0.48), .clear, .blue.opacity(0.26)],
@@ -796,11 +734,18 @@ private struct FoldedNote: View {
                         Capsule().fill(Color(red: 0.08, green: 0.29, blue: 0.68).opacity(i == 0 ? 0.78 : 0.4))
                             .frame(width: size * (i == 2 ? 0.35 : 0.57), height: max(1, size * 0.07))
                     }
-                }
+                }.scaleEffect(unfold).opacity(unfold)
             }
-            .frame(width: size * 0.89, height: size * 1.07)
-            .shadow(color: .black.opacity(0.23), radius: 2.5, x: 0, y: 2)
-            .rotationEffect(.degrees(angle), anchor: .bottom)
+            .opacity(coverage)
+            .overlay {
+                let ink = StudioPalette.text.opacity(0.94 * (1 - coverage))
+                if spine == nil { shape.strokeBorder(ink, lineWidth: 1.75) }
+                else { shape.fill(ink) }
+            }
+            .frame(width: (spine ?? 19) * (1 - detail) + size * 0.89 * detail,
+                   height: (spine == nil ? 14 : 1.7) * (1 - unfold) + size * 1.07 * unfold)
+            .shadow(color: .black.opacity(0.23 * detail), radius: 2.5, x: 0, y: 2)
+            .rotationEffect(.degrees(angle * detail), anchor: .bottom)
     }
 }
 
