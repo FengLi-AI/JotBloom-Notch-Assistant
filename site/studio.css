@@ -80,16 +80,36 @@ h1 {font-weight:680;font-size:clamp(47px,5.04vw,83px);line-height:1.16;letter-sp
 .island::before,.island::after,.pull:before,.pull:after {content:"";position:absolute;right:100%;top:0;width:.64cqw;height:.64cqw;background:radial-gradient(circle at 0 100%,transparent 69%,#000 73%)}
 .island::after,.pull:after {left:100%;transform:scaleX(-1)}
 .sheet {width:48%;top:0;transform-origin:top center;transition:opacity .26s,transform .55s var(--ease),clip-path .55s var(--ease),width .42s var(--ease);clip-path:inset(-2% -20% -30% round 0 0 12% 12%);filter:drop-shadow(0 1.5cqw 2.6cqw #00061733);aspect-ratio:538/286}
-.sheet .native {position:absolute;top:-22.38%;left:-13.57%;width:127.14%;max-width:none;pointer-events:none}
-.demo:not([data-page="quick"]) .sheet {width:43.5%;aspect-ratio:720/477}
-.demo:not([data-page="quick"]) .sheet .native {width:120.278%;left:-10.139%;top:-13.42%}
+/* Match the renderer's 2× canvas. The old wide pictures also include
+   a 128 px matte around the window. The buttons use window coordinates. */
+.sheet .native,.sheet .controls {position:absolute;max-width:none;pointer-events:none;top:0;left:calc(-100% * 18 / 1076);width:calc(100% * 1112 / 1076);height:100%}
+.demo .sheet.wide {width:43.5%;aspect-ratio:720/477}
+.sheet.wide .native {left:calc(-100% * 146 / 1440);width:calc(100% * 1732 / 1440);top:calc(-100% * 128 / 954);height:calc(100% * 1210 / 954)}
+.sheet.wide .controls {left:-1.25%;width:102.5%}
+.sheet .controls {container-type:inline-size;background-size:100% 100%;background-repeat:no-repeat}
+.sheet.rendered .native {opacity:0}
+.controls button {position:absolute;pointer-events:auto;border-radius:999px;outline-offset:1px}
+.controls button:focus-visible {outline:2px solid #58afff}
+.controls .target,.controls:not(.enhanced) .shortcut {transition:background-color .15s}
+@media (hover:hover) {
+  .controls .target:hover,.controls:not(.enhanced) .shortcut:hover {background:#759fff24;box-shadow:inset 0 0 0 1px #8fb9ff55}
+}
+.controls.enhanced .shortcut {overflow:visible;isolation:isolate}
+.controls.enhanced .shortcut::before {content:"";position:absolute;left:50%;top:0;translate:-50% 0;width:calc(100cqw * 196 / 1112);height:100%;pointer-events:none;background-image:var(--atlas);background-size:600% 2100%;background-position:var(--column) var(--row);background-repeat:no-repeat;transition:scale .16s}
+.controls.enhanced .shortcut:active::before {scale:.94}
+.controls.enhanced .source::after {content:"";position:absolute;inset:8.7% .18cqw;border-radius:inherit;z-index:-1;background:var(--reflection);opacity:0;transition:opacity .13s}
+.controls.enhanced .source:is(:hover,:focus-visible)::after {opacity:1}
+.controls.enhanced {--surface:#17171a;--border:#ffffff20;--reflection:#ffffff17;--dot:#ffb556}
+.controls.enhanced[data-tone=light] {--surface:#edeff6;--border:#111a3215;--reflection:#101b3614;--dot:#a84c00}
+.controls.enhanced .ask {background:var(--surface);box-shadow:inset 0 0 0 max(.08cqw,.5px) var(--border)}
+.controls.enhanced .ask::after {content:"";position:absolute;right:0;top:0;width:1.44cqw;aspect-ratio:1;border-radius:50%;background:var(--dot);pointer-events:none}
+.controls.enhanced .save {background:linear-gradient(140deg,#2696ff,#0a61ff 48%,#1f4dee);box-shadow:inset .09cqw .09cqw 0 #ffffff57,0 .7cqw 1.8cqw #1669fb36}
+.controls.enhanced :is(.save,.ask) {transition:filter .18s}
+.controls.enhanced :is(.save,.ask):hover {filter:brightness(1.09)}
 .demo:not([data-mode="open"]) .sheet {opacity:0;clip-path:inset(0 18% 0 round 0 0 20% 20%);transform:translateX(-50%) scale(.43,.045);pointer-events:none;transition-duration:.28s,.46s,.4s,.4s}
 .demo[data-mode="closed"] .display:has(.trigger:hover,.trigger:focus-visible) .island {width:24%;height:calc(var(--cap-h) + .62cqw);border-radius:0 0 1.6cqw 1.6cqw}
 .demo[data-mode="closed"] .display:has(.trigger:hover,.trigger:focus-visible) .island>* {opacity:1}
 .trigger {width:var(--trigger-w);height:max(32px,calc(var(--cap-h) + .8cqw));cursor:pointer;touch-action:none;-webkit-touch-callout:none;z-index:2}
-.fold {position:absolute;inset:0 0 auto auto;width:11%;height:19%;border-radius:0 0 0 12px}
-.demo:not([data-page="quick"]) .fold {width:8%;height:12%}
-.fold:hover {background:#778bb719}
 .pull {width:35cqw;max-width:94%;border-radius:0 0 2.35cqw 2.35cqw;background:#000;padding:calc(var(--cap-h) + .6cqw) .65cqw .72cqw;display:flex;align-items:center;box-shadow:0 16px 30px #0309295e;animation:drop .36s var(--ease);transform-origin:top}
 .pull button {color:#d0d1d9;flex:1;display:flex;gap:.48em;align-items:center;justify-content:center;line-height:2.92;border-radius:45px;font-size:clamp(13px,1.15cqw,17px);transition:background .15s,color .15s}
 .pull button.active {background:#106bff;color:white}
@@ -295,7 +315,7 @@ body:has(dialog[open]) {overflow:hidden}
  .demo {width:90%}
  .display {height:46cqw}
  .sheet {width:54%}
- .demo:not([data-page="quick"]) .sheet {width:48%}
+ .demo .sheet.wide {width:48%}
  nav {gap:22px;font-size:13px}
  .nav-actions {gap:17px}
  .github span {display:none}
@@ -317,7 +337,7 @@ body:has(dialog[open]) {overflow:hidden}
  .case {border-radius:4.1cqw 4.1cqw 0 0}
  .display {height:51.5cqw;min-height:335px;border-width:1.25cqw}
  .sheet {width:59%}
- .demo:not([data-page="quick"]) .sheet {width:54%}
+ .demo .sheet.wide {width:54%}
  .pull {width:50cqw}
  .island {width:19.5%;border-radius:0 0 1.5cqw 1.5cqw}
  .island img {width:2.55cqw}
@@ -369,7 +389,7 @@ body:has(dialog[open]) {overflow:hidden}
  .mac img {width:12px}
  .mac div:last-child {gap:1.4cqw}
  .sheet {width:75%}
- .demo:not([data-page="quick"]) .sheet {width:66.5%}
+ .demo .sheet.wide {width:66.5%}
  .island {width:25%;border-radius:0 0 1.8cqw 1.8cqw}
  .demo[data-mode="closed"] .display:has(.trigger:hover,.trigger:focus-visible) .island {width:35%}
  .island img {width:3.4cqw}.island span {font-size:2.45cqw}
@@ -443,7 +463,7 @@ body:has(dialog[open]) {overflow:hidden}
  .mac time {font-size:10px}
  .demo[data-mode="closed"] .mac b {display:block}
  .sheet {width:84%}
- .demo:not([data-page="quick"]) .sheet {width:82%}
+ .demo .sheet.wide {width:82%}
  .island {width:29%;border-radius:0 0 2.5cqw 2.5cqw}
  .demo[data-mode="closed"] .display:has(.trigger:hover,.trigger:focus-visible) .island {width:40%}
  .pull {width:82cqw;padding-top:calc(var(--cap-h) + 2.2cqw)}
@@ -467,10 +487,6 @@ body:has(dialog[open]) {overflow:hidden}
 
 
 .sheet {cursor:zoom-in}
-.sheet .target {position:absolute;border-radius:24px}
-.sheet .target:hover {background:#679aff1a;box-shadow:inset 0 0 0 1px #83baff48}
-.sheet.wide .target {display:none}
-.sheet .native {pointer-events:none}
 .lens {transform-origin:top center}
 .live.offscreen .wave b {animation-play-state:paused}
 .failed::after {content:"图片暂未载入，请再次选择";position:absolute;inset:0;display:grid;place-items:center;background:#10182fe8;pointer-events:none;color:white;font-size:14px}
@@ -483,11 +499,6 @@ body:has(dialog[open]) {overflow:hidden}
 
 
 
-.sheet .browse,.sheet .back {display:none;position:absolute;border-radius:50px;top:0;height:12%}
-.sheet.wide .back {display:block;left:1.5%;width:14%}
-.sheet.wide .browse {display:block;right:13%;width:8.4%}
-.demo[data-page=search] .sheet.wide .browse {display:none}
-.sheet .back:hover,.sheet .browse:hover {background:#7595e325}
 .trigger::before {content:"";position:absolute;left:34%;top:28%;width:32%;height:4px;opacity:0;border-radius:10px;background:#8f9db380;transition:opacity .25s,translate .3s var(--ease)}
 .demo[data-mode=open] .trigger:is(:hover,:focus-visible)::before {opacity:1;translate:0 3px}
 .signal .code,.signal .headphones,.signal .reminder {position:relative}
@@ -501,6 +512,5 @@ body:has(dialog[open]) {overflow:hidden}
 .signal .color:before {content:"";position:absolute;inset:0;border-radius:inherit;border:1px solid #75b7ff;opacity:0;animation:swatch 1.15s .18s var(--ease)}
 @keyframes swatch {0% {scale:.97;opacity:1}100% {opacity:0;scale:1.55}}
 @media (max-width:720px){
- .sheet .target {min-height:18px}
  .signal .code b {border-width:1px}
 }
