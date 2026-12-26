@@ -6,7 +6,8 @@
   const bar = $('.bar')
   const menu = $('.menu')
   const content = {
-    quick: ['速记小窗', '点按刘海打开，记下刚刚想到的两句话。'],
+    quick: ['速记小窗', '移动指针展开速记工具。选中文字后，可以直接问助手。'],
+    insert: ['插入素材', '在光标处插入剪贴板、提示词或灵感中的文字。'],
     inspiration: ['速记大窗', '拉动底部手柄，给长一点的想法多留些空间。'],
     library: ['灵感库', '浏览分类和原文，从一条笔记继续编辑或交给助手。'],
     clipboard: ['剪贴板', '回看文字、链接、色值和图片。可随时暂停记录。'],
@@ -20,7 +21,11 @@
     extensions: ['提醒与联动', '按需要选择联动。部分系统和第三方事件需单独配置。']
   }
   const keys = Object.keys(content)
-  const urlFor = (key, tone) => 'assets/1.3.0/' + tone + '-' + key + (key === 'mirror' ? '.webp' : '.png')
+  const updated = new Set(['quick','inspiration','insert','stage','tools'])
+  const urlFor = (key, tone) => {
+    const folder = updated.has(key) ? '1.3.1' : '1.3.0'
+    return 'assets/'+folder+'/'+tone+'-'+key+(key === 'mirror' ? '.webp' : '.png')
+  }
   const setPressed = (nodes, on) => nodes.forEach(el => el.setAttribute('aria-pressed', String(on(el))))
   function motion(el, frames, duration = 310) {
     if (reduced.matches || !el.animate) return
@@ -54,11 +59,11 @@
     }
     if (versions.get(img) !== version) return
     img.src = url
-    img.alt = '萌生 1.3.0 · ' + content[key][0] + (tone === 'light' ? ' · 浅色' : ' · 深色')
+    img.alt = '萌生 1.3.1 · ' + content[key][0] + (tone === 'light' ? ' · 浅色' : ' · 深色')
     img.dataset.screen = key
     parent.removeAttribute('aria-busy')
     ready?.()
-    motion(img, [{opacity:.65,translate:'0 -4px'},{opacity:1,translate:'0 0'}])
+    motion(img === hero ? sheet : img, [{opacity:.65,translate:'0 -4px'},{opacity:1,translate:'0 0'}])
   }
 
   function setMenu(open) {
@@ -102,7 +107,7 @@
     setMode('open')
     showImage(hero,key,tone,()=>{
       demo.dataset.page = key
-      $('.sheet').classList.toggle('wide',key !== 'quick')
+      showControls(key,tone)
     })
   }
   function toggle() {
@@ -122,9 +127,6 @@
     theme.setAttribute('aria-pressed',String(tone==='light'))
     choose(page)
   })
-  $('.fold').addEventListener('click',()=>setMode('closed'))
-  $('.back').addEventListener('click',()=>choose('quick'))
-  $('.browse').addEventListener('click',()=>choose('search'))
   trigger.addEventListener('click',e=>{ if (e.detail===0) toggle() })
   trigger.addEventListener('pointerdown', e => {
     if (!e.isPrimary || e.button !== 0 || gesture) return
@@ -189,22 +191,146 @@
     display.style.removeProperty('--panX')
     display.style.removeProperty('--panY')
   })
-  // These targets line up with the controls inside the native quick-note capture.
-  const hot = [
-    ['library','灵感库',3,75,18,19],['clipboard','剪贴板',21,75,10,19],
-    ['shelf','中转站',31,75,10,19],['assistant','助手',72,75,11,19],
-    ['search','搜索',76,0,9,19],['library','把示例保存到灵感库',83,75,15,19],
-    ['prompts','提示词库',76,64,22,10]
-  ]
-  hot.forEach(([key,title,x,y,w,h])=>{
-    const b=document.createElement('button')
-    b.className='target'
-    b.type='button'
-    b.style.cssText='left:'+x+'%;top:'+y+'%;width:'+w+'%;height:'+h+'%'
-    b.setAttribute('aria-label',title.startsWith('把')?'预览保存后的灵感库':'预览'+title)
-    b.addEventListener('click',()=>choose(key))
-    $('.sheet').append(b)
-  })
+  // The bounds below come from the Mac views at 2×. One plane holds both
+  // the visible artwork and the live buttons, including during a resize.
+  const sheet = $('#hero-panel')
+  let returnLabel
+  function frame(element, box, width, height) {
+    const [x,y,w,h] = box
+    Object.assign(element.style, {
+      left:x/width*100+'%', top:y/height*100+'%',
+      width:w/width*100+'%', height:h/height*100+'%'
+    })
+  }
+  function showControls(key, palette) {
+    const previous = $('.controls',sheet)
+    if (previous?.dataset.preview === key && previous.dataset.tone === palette) return
+    const focused = document.activeElement
+    const byKeyboard = previous?.contains(focused) && focused.matches(':focus-visible')
+    if (byKeyboard && previous.dataset.preview === 'quick') returnLabel = focused.getAttribute('aria-label')
+    const small = key === 'quick' || key === 'insert'
+    const width = small ? 1112 : 1476, height = small ? 572 : 954
+    sheet.classList.remove('rendered')
+    sheet.classList.toggle('wide', !small)
+    const plane = document.createElement('div')
+    plane.className = 'controls'
+    plane.dataset.preview = key
+    plane.dataset.tone = palette
+    function control(label, action, box) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.setAttribute('aria-label',label)
+      b.addEventListener('click', action)
+      if (box) {
+        b.className = 'target'
+        frame(b,box,width,height)
+        plane.append(b)
+      }
+      return b
+    }
+    const preview = (key, label, box) => control('预览'+label,()=>choose(key),box)
+    if (key !== 'quick') control('返回速记',()=>choose('quick'),[34,17,128,68])
+    if (key !== 'search') preview('search','搜索',[width-256,17,68,68])
+    control('收起演示面板',e=>{
+      setMode('closed')
+      if (!e.detail) trigger.focus({preventScroll:true})
+    },[width-104,17,68,68])
+    if (key === 'insert') {
+      preview('clipboard','剪贴板',[62,444,172,72])
+      preview('prompts','提示词库',[240,444,177,72])
+      preview('library','灵感库',[423,444,141,72])
+      control('关闭插入',()=>choose('quick'),[968,434,92,92])
+    }
+    if (key === 'quick') {
+      preview('prompts','提示词库',[867,364,179,52])
+      const views = [
+        preview('library','灵感库'), preview('clipboard','剪贴板'),
+        preview('shelf','中转站'), preview('insert','插入素材'),
+        preview('assistant','助手'), preview('library','保存后的灵感库')
+      ]
+      // Each row is the same six SwiftUI labels at one point in the
+      // opening motion. Button edges and label frames share that progress.
+      const current = [1,0,0,0,0,1]
+      let timer, animation, hovering = -1, focusing = -1, active = -1
+      function layout() {
+        let x = 60
+        views.forEach((b,i) => {
+          if (i === 4) x = 752
+          const p = current[i]
+          const w = i < 4 ? 100 + 96*p : 92 + 104*p
+          frame(b,[x,434,w,92],width,height)
+          b.style.setProperty('--row',Math.round(p*20)*5+'%')
+          x += w + (i === 4 ? 20 : 0)
+        })
+      }
+      function expand(index) {
+        if (index === active || !plane.isConnected) return
+        active = index
+        cancelAnimationFrame(animation)
+        const before = current.slice()
+        const start = performance.now()
+        function draw(now) {
+          if (!plane.isConnected) return
+          const t = reduced.matches ? 1 : Math.min(1,Math.max(0,(now-start)/245))
+          const k = 1 - (1+4*t)*Math.pow(1-t,4)
+          current.forEach((p,i) => {
+            const selected = i < 4 ? (index >= 0 && index < 4 ? index : 0) : (index === 4 ? 4 : 5)
+            current[i] = before[i] + (Number(i === selected) - before[i])*k
+          })
+          layout()
+          if (t < 1) animation = requestAnimationFrame(draw)
+        }
+        draw(start)
+      }
+      function track() {
+        clearTimeout(timer)
+        if (!plane.classList.contains('enhanced')) return
+        const next = focusing < 0 ? hovering : focusing
+        if (reduced.matches || next === 5 || focusing >= 0) expand(next)
+        else timer = setTimeout(()=>expand(next),next < 0 ? 65 : 42)
+      }
+      views.forEach((b,i) => {
+        b.className = 'shortcut '+(i === 4 ? 'ask' : i === 5 ? 'save' : 'source')
+        b.style.setProperty('--column',i*20+'%')
+        b.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch') {hovering=i;track()}})
+        b.addEventListener('pointermove',e=>{
+          if (e.pointerType==='mouse' && focusing >= 0 && (e.movementX || e.movementY)) {
+            focusing = -1
+            track()
+          }
+        })
+        b.addEventListener('pointerleave',()=>{if(hovering===i) {hovering=-1;track()}})
+        b.addEventListener('focus',()=>{if(b.matches(':focus-visible')) {focusing=i;track()}})
+        b.addEventListener('blur',()=>{if(focusing===i) {focusing=-1;track()}})
+        plane.append(b)
+      })
+      layout()
+      // On a slow connection or a failed enhancement the full native still
+      // remains usable at its measured rest positions.
+      if (CSS.supports('width','1cqw') && 'decode' in Image.prototype) {
+        const stage = new Image(), atlas = new Image()
+        stage.src = urlFor('stage',palette)
+        atlas.src = urlFor('tools',palette)
+        Promise.all([stage.decode(),atlas.decode()]).then(()=>{
+          if (!plane.isConnected) return
+          plane.style.backgroundImage = 'url("'+stage.src+'")'
+          plane.style.setProperty('--atlas','url("'+atlas.src+'")')
+          plane.classList.add('enhanced')
+          sheet.classList.add('rendered')
+          track()
+        }).catch(()=>{})
+      }
+    }
+    if (previous) previous.replaceWith(plane)
+    else sheet.append(plane)
+    if (byKeyboard) {
+      const origin = key === 'quick' && $$('button',plane).find(b=>b.getAttribute('aria-label') === returnLabel)
+      const nextFocus = origin || plane.firstElementChild
+      nextFocus.focus({preventScroll:true})
+    }
+  }
+  showControls(page,tone)
+
   setMode('open')
   if(!reduced.matches) {
     entrance=$('.sheet').animate([
